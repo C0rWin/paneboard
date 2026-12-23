@@ -27,6 +27,7 @@ type Config struct {
 	Git struct {
 		PR        bool     `toml:"pr"`         // ask gh for the branch's pull request and checks
 		PRRefresh duration `toml:"pr_refresh"` // per branch; gh calls count against the API quota
+		Unpushed  string   `toml:"unpushed"`   // finished with unpushed work: "mark", "needs-you" or "off"
 	} `toml:"git"`
 	Push struct {
 		On            []string `toml:"on"`             // same events as [notify]
@@ -67,6 +68,7 @@ func defaultConfig() Config {
 	c.Notify.On = []string{"stuck"}
 	c.Git.PR = true
 	c.Git.PRRefresh.Duration = 2 * time.Minute
+	c.Git.Unpushed = "mark"
 	c.Push.On = []string{"stuck", "needs-you"}
 	c.Theme.Name = "auto"
 	return c
