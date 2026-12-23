@@ -10,11 +10,10 @@ permissions:
   contents: read
 
 jobs:
+  # Linux runners start in seconds; macOS ones can sit in the queue until
+  # GitHub cancels them, so the macOS run lives in macos.yml, off the badge.
   test:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-15]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -23,4 +22,6 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
+      - name: go vet for macOS
+        run: GOOS=darwin go vet ./...
       - run: go test -race ./...
