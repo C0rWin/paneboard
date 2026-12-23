@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - `R` reviews a session's changes side by side in [tuicr](https://tuicr.dev/) and sends your comments back to the agent; later rounds offer only what came since.
 - Sessions started outside a repository, e.g. above a folder of worktrees, now get git details, diff and review from the repositories they edited.
