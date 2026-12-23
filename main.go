@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -16,6 +17,7 @@ const usage = `usage: paneboard <command>
   demo          dashboard with invented sessions, no tmux needed
   doctor        check tmux, the daemon and which agents are detected
   install-tmux  print the tmux.conf lines
+  log [N]       show the last N replies and approvals sent from the dashboard
   version       print the version`
 
 // extraPath covers GUI launches (e.g. a kitty quick-access window) that get launchd's bare PATH.
@@ -47,6 +49,15 @@ func main() {
 		err = doctor()
 	case "install-tmux":
 		installTmux()
+	case "log":
+		n := 20
+		if len(os.Args) > 2 {
+			if n, err = strconv.Atoi(os.Args[2]); err != nil {
+				fmt.Fprintln(os.Stderr, usage)
+				os.Exit(2)
+			}
+		}
+		err = printActions(n)
 	case "version", "--version":
 		fmt.Println(version)
 	default:
@@ -72,7 +83,7 @@ func statusLine() string {
 	n := map[Status]int{}
 	for i := range st.Panes {
 		p := &st.Panes[i]
-		if !(p.Acked && p.Status.waitsOnUser()) {
+		if !p.muted() {
 			n[p.Status]++
 		}
 	}

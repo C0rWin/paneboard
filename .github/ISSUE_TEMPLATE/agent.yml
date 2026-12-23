@@ -1,0 +1,23 @@
+---
+name: Support another agent
+description: Ask for a coding agent paneboard does not know yet
+body:
+  - type: input
+    id: agent
+    attributes:
+      label: Agent
+      placeholder: name and link
+    validations:
+      required: true
+  - type: textarea
+    id: where
+    attributes:
+      label: Where it keeps its sessions
+      description: >-
+        Path and format of the transcript, if you know it.
+        Please do not paste real session content.
+  - type: textarea
+    id: screen
+    attributes:
+      label: What its approval dialog and title look like
+      render: text

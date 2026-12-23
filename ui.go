@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +24,7 @@ const (
 	modeSearchInput
 	modeResults
 	modeReply
+	modeSnooze
 )
 
 type replyKind int
@@ -56,15 +58,6 @@ var statusLabel = map[Status]string{
 	StStuck: "stuck", StNeed: "needs you", StBlocked: "blocked", StTurn: "your turn",
 	StWorking: "working", StDone: "done", StIdle: "idle", StShell: "pane",
 }
-
-var (
-	statusColor = map[Status]lipgloss.Color{
-		StStuck: "#ff5555", StNeed: "#ffb86c", StBlocked: "#ff79c6", StTurn: "#8be9fd",
-		StWorking: "#50fa7b", StDone: "#bd93f9", StIdle: "#6272a4", StShell: "#6272a4",
-	}
-	dimStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#6272a4"))
-	hitStyle = lipgloss.NewStyle().Reverse(true)
-)
 
 const reset = "\x1b[0m"
 
@@ -121,6 +114,8 @@ type backend interface {
 	send(a Adapter, id, text string) error
 	approve(id string, keys []string) error
 	ack(p *Pane) error
+	snooze(p *Pane, until time.Time) error
+	record(a action) error
 	canJump() bool
 	adapter(name string) Adapter
 }
@@ -138,8 +133,12 @@ func (liveBackend) input(a Adapter, id string) (string, bool) { return inputLine
 func (liveBackend) send(a Adapter, id, text string) error     { return sendPrompt(a, id, text) }
 func (liveBackend) approve(id string, keys []string) error    { return approve(id, keys) }
 func (liveBackend) ack(p *Pane) error                         { return toggleAck(p) }
-func (liveBackend) canJump() bool                             { return true }
-func (liveBackend) adapter(name string) Adapter               { return adapterByName(name) }
+func (liveBackend) snooze(p *Pane, until time.Time) error {
+	return setStamp(snoozesPath(), p.ID, until)
+}
+func (liveBackend) record(a action) error       { return recordAction(a) }
+func (liveBackend) canJump() bool               { return true }
+func (liveBackend) adapter(name string) Adapter { return adapterByName(name) }
 
 func runUI() error {
 	ensureDaemon()
@@ -150,6 +149,8 @@ func runModel(be backend) error {
 	// termenv treats any CI=… as "not a terminal" and drops all colors; tmux's global
 	// environment here carries CI=true from the agent that started the server.
 	lipgloss.SetColorProfile(termenv.NewOutput(os.Stdout, termenv.WithUnsafe()).EnvColorProfile())
+	cfgErr := loadConfig()
+	applyTheme(cfg.Theme.Name, cfg.Theme.Colors)
 	in := textinput.New()
 	in.Prompt = ""
 	ta := textarea.New()
@@ -160,6 +161,9 @@ func runModel(be backend) error {
 	ta.FocusedStyle.CursorLine = lipgloss.NewStyle()
 	ta.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("alt+enter", "ctrl+j"))
 	m := &model{in: in, ta: ta, agentsOnly: true, be: be}
+	if cfgErr != nil {
+		m.note = cfgErr.Error()
+	}
 	m.reload()
 	res, err := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion()).Run()
 	if err != nil {
@@ -300,7 +304,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		switch m.mode {
-		case modeFilter, modeSearchInput:
+		case modeFilter, modeSearchInput, modeSnooze:
 			return m.updateInput(msg)
 		case modeResults:
 			return m.updateResults(msg)
@@ -366,6 +370,14 @@ func (m *model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "tab":
 		m.agentsOnly = !m.agentsOnly
 		m.refreshView()
+	case "z":
+		if p := m.selected(); p != nil {
+			if !p.Snoozed.IsZero() {
+				m.setSnooze(p, time.Time{})
+				return m, nil
+			}
+			return m, m.startInput(modeSnooze, "30m")
+		}
 	case "?":
 		m.help = true
 		return m, nil
@@ -455,7 +467,7 @@ func (m *model) updateReply(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.mode = modeList
 		return m, m.open(r.id, "")
 	case r.kind == replyApproval && k == "y":
-		m.finishReply(m.be.approve(r.id, r.approveKeys), "approved in "+r.target)
+		m.finishReply(m.be.approve(r.id, r.approveKeys), "approved in "+r.target, action{Kind: "approve"})
 		return m, m.previewCmd()
 	case r.kind != replyText:
 		return m, nil
@@ -464,7 +476,7 @@ func (m *model) updateReply(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if text == "" {
 			return m, nil
 		}
-		m.finishReply(m.be.send(r.adapter, r.id, text), "sent to "+r.target)
+		m.finishReply(m.be.send(r.adapter, r.id, text), "sent to "+r.target, action{Kind: "reply", Text: text})
 		return m, m.previewCmd()
 	case k == "tab" && r.suggestion != "" && m.ta.Value() == "":
 		m.ta.SetValue(r.suggestion)
@@ -475,14 +487,18 @@ func (m *model) updateReply(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-func (m *model) finishReply(err error, ok string) {
+func (m *model) finishReply(err error, ok string, a action) {
 	m.mode = modeList
 	m.ta.Blur()
 	if err != nil {
 		m.note = "not sent: " + err.Error()
 		return
 	}
+	a.Time, a.Pane, a.Target, a.Agent = time.Now(), m.reply.id, m.reply.target, m.reply.adapter.Name()
 	m.note = "✓ " + ok
+	if err := m.be.record(a); err != nil {
+		m.note += " (action log: " + err.Error() + ")"
+	}
 	m.nextWaiting(m.reply.id)
 }
 
@@ -503,6 +519,31 @@ func (m *model) nextWaiting(skip string) {
 	}
 	if m.note == "" {
 		m.note = "nobody else is waiting"
+	}
+}
+
+// snoozeDuration reads "30m", "2h" or a bare number of minutes.
+func snoozeDuration(s string) (time.Duration, error) {
+	if n, err := strconv.Atoi(s); err == nil && n > 0 {
+		return time.Duration(n) * time.Minute, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("snooze for how long? try 30m or 2h, not %q", s)
+	}
+	return d, nil
+}
+
+func (m *model) setSnooze(p *Pane, until time.Time) {
+	if err := m.be.snooze(p, until); err != nil {
+		m.note = err.Error()
+		return
+	}
+	p.Snoozed = until
+	if until.IsZero() {
+		m.note = "unsnoozed " + p.Target
+	} else {
+		m.note = "snoozed " + p.Target + " until " + until.Format("15:04")
 	}
 }
 
@@ -539,6 +580,14 @@ func (m *model) updateInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if mode == modeSearchInput && value != "" {
 			m.note = fmt.Sprintf("searching for %q…", value)
 			return m, searchPanes(m.be, value, m.st.Panes)
+		}
+		if p := m.selected(); mode == modeSnooze && p != nil {
+			d, err := snoozeDuration(value)
+			if err != nil {
+				m.note = err.Error()
+				return m, nil
+			}
+			m.setSnooze(p, time.Now().Add(d))
 		}
 		return m, m.previewCmd()
 	}
