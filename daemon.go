@@ -21,8 +21,13 @@ const (
 	tmuxGoneTick = 5
 )
 
+// cacheDir holds state.json, acks and the daemon lock; PANEBOARD_CACHE_DIR lets a second
+// instance (tests, a dev build) run beside the installed one.
 func cacheDir() string {
-	d := filepath.Join(os.Getenv("HOME"), ".cache", "paneboard")
+	d := os.Getenv("PANEBOARD_CACHE_DIR")
+	if d == "" {
+		d = filepath.Join(os.Getenv("HOME"), ".cache", "paneboard")
+	}
 	_ = os.MkdirAll(d, 0o755)
 	return d
 }
