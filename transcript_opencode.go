@@ -22,6 +22,9 @@ type opencodeTailer struct {
 	textKey int64
 	callKey int64
 	todoKey int64
+	ctxSeq  int64 // message that set Context: an assistant reply or a compaction
+	modSeq  int64
+	compSeq int64
 	busy    int64
 	idle    int64
 	pending map[int64]pendingCall
@@ -35,10 +38,12 @@ func newOpencodeTailer(path string) *opencodeTailer {
 		i = len(path)
 	}
 	return &opencodeTailer{db: path[:i], id: strings.TrimPrefix(path[i:], "#"), goalSeq: -1, idleSeq: -1, textKey: -1, callKey: -1, todoKey: -1,
+		ctxSeq: -1, modSeq: -1, compSeq: -1,
 		pending: map[int64]pendingCall{}, settled: map[int64]bool{}, s: Session{File: path}}
 }
 
-// opencodeRow is one row of opencodeQuery: k is s(ession), m(essage), p(art) or j(ob).
+// opencodeRow is one row of opencodeQuery: k is s(ession), m(essage), p(art) or j(ob). The
+// token columns hold the session's totals on its row and one reply's usage on a message row.
 type opencodeRow struct {
 	K      string  `json:"k"`
 	Seq    int64   `json:"seq"`
@@ -55,6 +60,12 @@ type opencodeRow struct {
 	U      int64   `json:"u"`
 	Cost   float64 `json:"cost"`
 	Tok    int64   `json:"tok"`
+	In     int64   `json:"i"`
+	Out    int64   `json:"o"`
+	Rsn    int64   `json:"r"`
+	CR     int64   `json:"cr"`
+	CW     int64   `json:"cw"`
+	Files  string  `json:"files"`
 }
 
 // opencodePartCols projects a text or tool part held in JSON value {d}. v2.5 keeps parts in
@@ -69,24 +80,36 @@ substr(coalesce(json_extract({d},'$.state.input.description'), json_extract({d},
 CASE WHEN json_extract({d},'$.name')='todowrite' AND json_extract({d},'$.state.status')='completed' THEN json_extract({d},'$.state.input.todos') END,
 json_extract({d},'$.time.created'), 0`
 
-var opencodeQuery = strings.NewReplacer("{p}", strings.ReplaceAll(opencodePartCols, "{d}", "p.data"), "{c}", strings.ReplaceAll(opencodePartCols, "{d}", "c.value")).Replace(`
+// opencodeFileCol is the path a completed edit tool changed, or the patch naming its files.
+const opencodeFileCol = `CASE WHEN json_extract({d},'$.state.status')='completed' THEN CASE
+ WHEN json_extract({d},'$.name') IN ('edit','write','multiedit') THEN coalesce(json_extract({d},'$.state.input.path'), json_extract({d},'$.state.input.filePath'))
+ WHEN json_extract({d},'$.name') IN ('patch','apply_patch') THEN json_extract({d},'$.state.input.patchText') END END`
+
+var opencodeQuery = strings.NewReplacer(
+	"{p}", strings.ReplaceAll(opencodePartCols, "{d}", "p.data"), "{c}", strings.ReplaceAll(opencodePartCols, "{d}", "c.value"),
+	"{pf}", strings.ReplaceAll(opencodeFileCol, "{d}", "p.data"), "{cf}", strings.ReplaceAll(opencodeFileCol, "{d}", "c.value"),
+).Replace(`
 SELECT 's' k, 0 seq, 0 ord, '' typ, '' txt, '' name, '' status, '' err, '' intent, NULL todos, time_busy t0, time_idle t1,
  max(time_updated, coalesce((SELECT max(time_updated) FROM session_v2 WHERE parent_id=%[1]s), 0)) u,
- cost, tokens_input+tokens_output+tokens_reasoning tok FROM session_v2 WHERE id=%[1]s
+ cost, tokens_input+tokens_output+tokens_reasoning tok,
+ tokens_input i, tokens_output o, tokens_reasoning r, tokens_cache_read cr, tokens_cache_write cw, NULL files FROM session_v2 WHERE id=%[1]s
 UNION ALL
-SELECT 'm', seq, 0, type, substr(coalesce(json_extract(data,'$.text'), json_extract(data,'$.error.message')),1,2000), '',
- json_extract(data,'$.outcome'), '', '', NULL, time_created, 0, time_updated, 0, 0
- FROM session_message WHERE session_id=%[1]s AND type IN ('user','idle') AND time_updated>=%[2]d
+SELECT 'm', seq, 0, type, substr(coalesce(json_extract(data,'$.text'), json_extract(data,'$.error.message')),1,2000),
+ coalesce(json_extract(data,'$.model.id'), json_extract(data,'$.modelID')),
+ coalesce(json_extract(data,'$.outcome'), json_extract(data,'$.status')), '', '', NULL, time_created, 0, time_updated, 0, 0,
+ json_extract(data,'$.tokens.input'), json_extract(data,'$.tokens.output'), json_extract(data,'$.tokens.reasoning'),
+ json_extract(data,'$.tokens.cache.read'), json_extract(data,'$.tokens.cache.write'), NULL
+ FROM session_message WHERE session_id=%[1]s AND type IN ('user','idle','assistant','compaction') AND time_updated>=%[2]d
 UNION ALL
-SELECT 'p', m.seq, p.ordinal, {p}, p.time_updated, 0, 0
+SELECT 'p', m.seq, p.ordinal, {p}, p.time_updated, 0, 0, 0, 0, 0, 0, 0, {pf}
  FROM session_part p JOIN session_message m ON m.id=p.message_id
  WHERE p.session_id=%[1]s AND p.type IN ('text','tool') AND p.time_updated>=%[2]d
 UNION ALL
-SELECT 'p', m.seq, c.key, {c}, m.time_updated, 0, 0
+SELECT 'p', m.seq, c.key, {c}, m.time_updated, 0, 0, 0, 0, 0, 0, 0, {cf}
  FROM session_message m, json_each(m.data,'$.content') c
  WHERE m.session_id=%[1]s AND m.type='assistant' AND m.time_updated>=%[2]d AND json_extract(c.value,'$.type') IN ('text','tool')
 UNION ALL
-SELECT * FROM (SELECT 'j', 0, 0, kind, title, id, status, '', '', NULL, time_created, 0, time_updated, 0, 0
+SELECT * FROM (SELECT 'j', 0, 0, kind, title, id, status, '', '', NULL, time_created, 0, time_updated, 0, 0, 0, 0, 0, 0, 0, NULL
  FROM job WHERE session_id=%[1]s ORDER BY time_updated DESC LIMIT 20)
 ORDER BY u, seq, ord`)
 
@@ -132,6 +155,8 @@ func (t *opencodeTailer) handle(r *opencodeRow) {
 	switch r.K {
 	case "s":
 		t.s.Cost, t.s.Tokens, t.busy, t.idle = r.Cost, r.Tok, r.T0, r.T1
+		// opencode keeps reasoning apart from output and input apart from the cache.
+		t.s.Usage = Usage{Input: r.In, Output: r.Out + r.Rsn, CacheRead: r.CR, CacheWrite: r.CW, Reasoning: r.Rsn}
 	case "m":
 		t.message(r, at)
 	case "p":
@@ -153,6 +178,10 @@ func (t *opencodeTailer) message(r *opencodeRow, at time.Time) {
 		}
 		if r.Seq > t.goalSeq {
 			t.s.ErrStreak = 0
+			// The session row comes last in a batch, so its stamps may predate this prompt.
+			t.s.TurnEnded = t.idleSeq > t.goalSeq || t.turnEnded()
+			t.s.prompt(at)
+			t.s.TurnEnded = false
 		}
 		t.goalSeq = r.Seq
 		if goal := strings.TrimSpace(r.Txt); goal != "" {
@@ -163,6 +192,26 @@ func (t *opencodeTailer) message(r *opencodeRow, at time.Time) {
 		// A failed turn (provider or auth error) leaves no reply; its error is the last word.
 		if k := opencodeKey(r.Seq, 0); r.Status == "failed" && r.Txt != "" && k >= t.textKey {
 			t.textKey, t.s.LastText, t.s.LastTextAt = k, "Error: "+strings.TrimSpace(r.Txt), at
+		}
+	case "assistant":
+		if r.Name != "" && r.Seq >= t.modSeq {
+			t.modSeq, t.s.Model = r.Seq, r.Name
+		}
+		// Usage totals come from the session row; a reply only says how full the window is.
+		if ctx := r.In + r.CR + r.CW; ctx > 0 && r.Seq >= t.ctxSeq {
+			t.ctxSeq, t.s.Context = r.Seq, ctx
+		}
+	case "compaction":
+		if r.Status == "completed" && r.Seq > t.compSeq {
+			t.compSeq = r.Seq
+			ctx := t.s.Context
+			t.s.compacted(at)
+			// A reply after the compaction may have been read first; its figure stands.
+			if r.Seq < t.ctxSeq {
+				t.s.Context = ctx
+			} else {
+				t.ctxSeq = r.Seq
+			}
 		}
 	}
 }
@@ -192,6 +241,9 @@ func (t *opencodeTailer) part(r *opencodeRow, at time.Time) {
 			// "aborted" is the user dismissing a question or interrupting, not a failure.
 			if r.Status == "completed" {
 				t.s.ErrStreak = 0
+				for _, f := range opencodeEdited(r.Name, r.Files) {
+					t.s.edited(f)
+				}
 			} else if r.Err != "aborted" {
 				t.s.ErrStreak++
 			}
@@ -203,6 +255,25 @@ func (t *opencodeTailer) part(r *opencodeRow, at time.Time) {
 			t.todoKey, t.s.Phases = k, []Phase{{Name: "Todos", Tasks: todos}}
 		}
 	}
+}
+
+// opencodeEdited reads the paths an edit tool changed: its path, or every file a patch names.
+func opencodeEdited(tool, s string) []string {
+	if s == "" {
+		return nil
+	}
+	if tool != "patch" && tool != "apply_patch" {
+		return []string{s}
+	}
+	var files []string
+	for _, l := range strings.Split(s, "\n") {
+		for _, p := range []string{"*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "} {
+			if f, ok := strings.CutPrefix(l, p); ok {
+				files = append(files, strings.TrimSpace(f))
+			}
+		}
+	}
+	return files
 }
 
 // turnEnded trusts the session's busy/idle stamps and falls back to its idle markers.

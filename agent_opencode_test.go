@@ -157,6 +157,13 @@ func TestOpencodeTailer(t *testing.T) {
 		Cost:       0.42,
 		Tokens:     1250,
 		LastEvent:  ms(1798000209000),
+		Model:      "claude-sonnet-4-5",
+		Context:    5700,
+		Usage:      Usage{Input: 1000, Output: 250, CacheRead: 9000, CacheWrite: 1200, Reasoning: 50},
+		Started:    ms(1798000100000),
+		Turns:      2,
+		Waited:     51 * time.Second,
+		Files:      []string{"beds.md"},
 	}
 	if got := tl.snapshot(); !reflect.DeepEqual(*got, want) {
 		t.Fatalf("working:\n got %+v\nwant %+v", *got, want)
@@ -190,6 +197,59 @@ func TestOpencodeTailer(t *testing.T) {
 	if s.Goal != "sharpen the shears" || !s.TurnEnded || s.LastText != "Error: Invalid API key" || s.Action != "" {
 		t.Fatalf("failed turn: %+v", s)
 	}
+}
+
+// Edits through patch, edit and write, a compaction that streams before it completes, and a
+// later turn; re-reading every row counts nothing twice.
+func TestOpencodeTailerCompaction(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "opencode.db")
+	stages := strings.Split(opencodeFixture(t, "compacted.sql"), "\n-- next\n")
+	sqliteExec(t, db, opencodeFixture(t, "schema.sql"), stages[0])
+	tl := newOpencodeTailer(db + "#ses_tidy")
+	ms := func(v int64) time.Time { return time.UnixMilli(v) }
+	type view struct {
+		Model       string
+		Context     int64
+		Usage       Usage
+		Compactions int
+		CompactedAt time.Time
+		Started     time.Time
+		Turns       int
+		Waited      time.Duration
+		Files       []string
+	}
+	check := func(name string, want view) {
+		t.Helper()
+		if err := tl.update(); err != nil {
+			t.Fatal(err)
+		}
+		s := tl.snapshot()
+		got := view{s.Model, s.Context, s.Usage, s.Compactions, s.CompactedAt, s.Started, s.Turns, s.Waited, s.Files}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s:\n got %+v\nwant %+v", name, got, want)
+		}
+	}
+	want := view{
+		Model: "gpt-5", Context: 2000,
+		Usage:   Usage{Input: 1200, Output: 400, CacheRead: 800, Reasoning: 100},
+		Started: ms(1798001000000), Turns: 1,
+		Files: []string{"shelves/labels.txt", "notes/old.txt", "notes/new.txt", "shelves/top.txt"},
+	}
+	check("compaction running", want)
+
+	sqliteExec(t, db, stages[1])
+	want.Compactions, want.CompactedAt, want.Context = 1, ms(1798001020000), 0
+	want.Usage.Input, want.Usage.Output = 3200, 550
+	check("compacted", want)
+
+	sqliteExec(t, db, stages[2])
+	want.Context, want.Turns, want.Waited = 900, 2, 21*time.Second
+	want.Usage = Usage{Input: 3800, Output: 600, CacheRead: 1100, Reasoning: 110}
+	want.Files = append(want.Files, "bins/nails.txt")
+	check("next turn", want)
+
+	tl.stamp, tl.since = "", 0
+	check("everything read again", want)
 }
 
 func TestOpencodeScreen(t *testing.T) {

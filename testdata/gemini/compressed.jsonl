@@ -8,3 +8,6 @@
 {"id":"s-1","timestamp":"2026-12-23T13:02:00.000Z","type":"user","content":[{"text":"<state_snapshot>\n<overall_goal>List the open TODOs.</overall_goal>\n</state_snapshot>"}]}
 {"id":"s-2","timestamp":"2026-12-23T13:02:00.100Z","type":"gemini","content":[{"text":"Got it. Thanks for the additional context!"}]}
 {"$patch":{"removeIds":["ctx-1"],"orderIds":["s-1","s-2","u-1","g-1"]}}
+{"id":"u-3","timestamp":"2026-12-23T13:03:00.000Z","type":"user","content":[{"text":"mark them done"}]}
+{"id":"g-3","timestamp":"2026-12-23T13:03:02.000Z","type":"gemini","content":"Marked all three done.","tokens":{"input":300,"output":20,"cached":200,"thoughts":15,"tool":0,"total":335},"model":"gemini-2.5-flash"}
+{"$set":{"lastUpdated":"2026-12-23T13:03:02.100Z"}}
