@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -349,7 +349,7 @@ func (f *reviewFake) saveReview(key string, r reviewRound) error {
 // TestReviewFlow drives R → tuicr → composer → send, then a second round's choice.
 func TestReviewFlow(t *testing.T) {
 	f := &reviewFake{demoBackend: newDemo(time.Now()), head: "h1"}
-	m := &model{agentsOnly: true, be: f, reviews: reviewStore{}, ta: textarea.New()}
+	m := &model{agentsOnly: true, be: f, reviews: reviewStore{}, ta: newComposer()}
 	m.reload()
 	m.Update(tea.WindowSizeMsg{Width: 200, Height: 60})
 	for i, pi := range m.view {
@@ -442,5 +442,62 @@ func TestTuicrInstalled(t *testing.T) {
 	}
 	if _, err := parseTuicrSessions(out); err != nil {
 		t.Fatalf("tuicr review list output: %v: %s", err, out)
+	}
+}
+
+// TestComposerGrowsWithReview: a prefilled review shows whole when the terminal has room,
+// and is capped, borders intact, when it does not.
+func TestComposerGrowsWithReview(t *testing.T) {
+	var lines []string
+	for i := 1; i <= 30; i++ {
+		lines = append(lines, fmt.Sprintf("review line %02d", i))
+	}
+	text := strings.Join(lines, "\n")
+	for _, tc := range []struct {
+		h        int
+		all      bool
+		wantRows int
+	}{{80, true, 30}, {30, false, 0}} {
+		f := &reviewFake{demoBackend: newDemo(time.Now())}
+		m := &model{agentsOnly: true, be: f, reviews: reviewStore{}, ta: newComposer()}
+		m.reload()
+		m.Update(tea.WindowSizeMsg{Width: 200, Height: tc.h})
+		job := reviewJob{pane: "%6", target: "work:6.1"}
+		m.Update(reviewMsg{job: job, res: reviewResult{text: text, prefill: text}})
+		if m.mode != modeReply {
+			t.Fatalf("h=%d: composer did not open", tc.h)
+		}
+		view := ansi.Strip(m.View())
+		if n := strings.Count(view, "\n") + 1; n != tc.h {
+			t.Fatalf("h=%d: view has %d lines", tc.h, n)
+		}
+		shown := strings.Count(view, "review line ")
+		if !strings.Contains(view, "╭─ reply → work:6.1") || !strings.Contains(view, "╰") {
+			t.Errorf("h=%d: composer box should be whole:\n%s", tc.h, view)
+		}
+		if !strings.Contains(view, "⎇ infra/staging-vpc") {
+			t.Errorf("h=%d: the pane header should stay visible", tc.h)
+		}
+		switch {
+		case tc.all && shown != 30:
+			t.Errorf("h=%d: %d of 30 review lines shown:\n%s", tc.h, shown, view)
+		case !tc.all && (shown >= 30 || shown <= composerRows || m.ta.Height() != shown):
+			t.Errorf("h=%d: want the composer capped between %d and 30 rows, shows %d (height %d)", tc.h, composerRows, shown, m.ta.Height())
+		}
+	}
+	// A normal reply keeps the usual height.
+	m := &model{agentsOnly: true, be: newDemo(time.Now()), ta: newComposer()}
+	m.reload()
+	m.Update(tea.WindowSizeMsg{Width: 200, Height: 60})
+	m.selID = "%6"
+	m.refreshView()
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	if m.mode != modeReply || m.reply.kind != replyText {
+		t.Fatal("r on %6 should open the text composer")
+	}
+	m.ta.SetValue("short")
+	m.View()
+	if m.ta.Height() != composerRows {
+		t.Errorf("a short reply should keep %d rows, got %d", composerRows, m.ta.Height())
 	}
 }

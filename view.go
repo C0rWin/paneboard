@@ -563,6 +563,10 @@ func (m *model) detailLines(w, h int) []string {
 		text(plain(p.Reason), 2, lipgloss.NewStyle().Foreground(statusColor[p.Status]))
 	}
 	composing := m.mode == modeReply && m.reply.kind == replyText
+	header := len(out)
+	if composing {
+		m.fitComposer(w, h-header-m.composerChrome())
+	}
 	if m.diff.id == p.ID && !composing {
 		return append(out, m.diffBox(p, w, h-len(out))...)
 	}
@@ -641,7 +645,9 @@ func (m *model) detailLines(w, h int) []string {
 		}
 	}
 	if composing {
-		return append(out, m.composer(w)...)
+		// The sections above give way so the composer is never cut off at the bottom.
+		c := m.composer(w)
+		return append(out[:min(len(out), max(h-len(c), header))], c...)
 	}
 
 	room := h - len(out) - 3
@@ -993,8 +999,30 @@ func reviewLine(l *reviewLog, now time.Time) string {
 	return fmt.Sprintf("review: round %d · %s sent %s ago", len(l.Rounds), plural(last.Comments, "comment"), ago(now.Sub(last.At)))
 }
 
-func (m *model) composer(w int) []string {
+// composerChrome counts the composer's lines around the text: blank, note, borders.
+func (m *model) composerChrome() int {
+	if m.reply.draft || m.reply.suggestion != "" {
+		return 4
+	}
+	return 3
+}
+
+// fitComposer sizes the composer to its wrapped text, from composerRows up to room.
+func (m *model) fitComposer(w, room int) {
 	m.ta.SetWidth(w - 4)
+	room = max(room, composerRows)
+	// Render a copy at full room to count rows as the textarea itself wraps them.
+	probe := m.ta
+	probe.SetHeight(room)
+	rows := strings.Split(ansi.Strip(probe.View()), "\n")
+	n := len(rows)
+	for n > 0 && strings.TrimSpace(rows[n-1]) == "" {
+		n--
+	}
+	m.ta.SetHeight(min(max(n, composerRows), room))
+}
+
+func (m *model) composer(w int) []string {
 	out := []string{""}
 	switch {
 	case m.reply.draft:

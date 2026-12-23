@@ -175,14 +175,7 @@ func runModel(be backend) error {
 	applyTheme(cfg.Theme.Name, cfg.Theme.Colors)
 	in := textinput.New()
 	in.Prompt = ""
-	ta := textarea.New()
-	ta.Prompt = ""
-	ta.ShowLineNumbers = false
-	ta.CharLimit = 0
-	ta.SetHeight(5)
-	ta.FocusedStyle.CursorLine = lipgloss.NewStyle()
-	ta.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("alt+enter", "ctrl+j"))
-	m := &model{in: in, ta: ta, agentsOnly: true, be: be}
+	m := &model{in: in, ta: newComposer(), agentsOnly: true, be: be}
 	if cfgErr != nil {
 		m.note = cfgErr.Error()
 	}
@@ -199,6 +192,19 @@ func runModel(be backend) error {
 		return jump(fm.jumpID, fm.jumpQuery)
 	}
 	return nil
+}
+
+const composerRows = 5 // the reply box's height until its text needs more
+
+func newComposer() textarea.Model {
+	ta := textarea.New()
+	ta.Prompt = ""
+	ta.ShowLineNumbers = false
+	ta.CharLimit = 0
+	ta.SetHeight(composerRows)
+	ta.FocusedStyle.CursorLine = lipgloss.NewStyle()
+	ta.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("alt+enter", "ctrl+j"))
+	return ta
 }
 
 func tick() tea.Cmd {
