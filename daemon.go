@@ -44,6 +44,7 @@ type daemon struct {
 	lsofAt   time.Time
 	marks    map[string]Status
 	git      *gitCache
+	hist     *history
 	started  bool
 	failures int
 }
@@ -67,7 +68,7 @@ func runDaemon() error {
 	adapters = slices.DeleteFunc(adapters, func(a Adapter) bool { return !cfg.agentEnabled(a.Name()) })
 	exe, _ := os.Executable()
 	exeTime := modTime(exe)
-	d := &daemon{tails: map[string]Tailer{}, files: map[int]string{}, marks: map[string]Status{}, git: newGitCache()}
+	d := &daemon{tails: map[string]Tailer{}, files: map[int]string{}, marks: map[string]Status{}, git: newGitCache(), hist: loadHistory(historyPath())}
 	for {
 		if err := d.tick(time.Now()); err != nil {
 			log.Print(err)
@@ -175,9 +176,14 @@ func (d *daemon) tick(now time.Time) error {
 			}
 		}
 		if p.Agent != "" {
-			p.Git = d.git.info(p.Path, now)
+			var since time.Time
+			if p.Sess != nil {
+				since = p.Sess.Started
+			}
+			p.Git = d.git.info(p.Path, since, now)
 		}
 		p.Status, p.Reason = classify(&p, now)
+		d.hist.observe(&p)
 		if at, ok := acks[p.ID]; ok && !lastChange(&p).After(time.UnixMilli(at)) {
 			p.Acked = true
 		}
@@ -209,8 +215,57 @@ func (d *daemon) tick(now time.Time) error {
 		}
 	}
 	d.started = true
+	if err := d.hist.save(now); err != nil {
+		log.Printf("history: %v", err)
+	}
+	setOverlaps(panes)
 	sortPanes(panes)
 	return writeJSON(statePath(), State{Updated: now, Panes: panes})
+}
+
+// setOverlaps marks agent panes of one repository (worktrees included) that edited the same
+// files, comparing paths relative to each pane's own checkout.
+func setOverlaps(panes []Pane) {
+	type edits struct {
+		i     int
+		files map[string]bool
+	}
+	byRepo := map[string][]edits{}
+	for i := range panes {
+		p := &panes[i]
+		if p.Agent == "" || p.Sess == nil || p.Git == nil || p.Git.Common == "" || len(p.Sess.Files) == 0 {
+			continue
+		}
+		files := map[string]bool{}
+		for _, f := range p.Sess.Files {
+			if !filepath.IsAbs(f) {
+				f = filepath.Join(p.Path, f)
+			}
+			if rel, err := filepath.Rel(p.Git.Root, f); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
+				files[rel] = true
+			}
+		}
+		byRepo[p.Git.Common] = append(byRepo[p.Git.Common], edits{i, files})
+	}
+	for _, group := range byRepo {
+		for a := range group {
+			for b := a + 1; b < len(group); b++ {
+				var shared []string
+				for f := range group[a].files {
+					if group[b].files[f] {
+						shared = append(shared, f)
+					}
+				}
+				if len(shared) == 0 {
+					continue
+				}
+				sort.Strings(shared)
+				pa, pb := &panes[group[a].i], &panes[group[b].i]
+				pa.Overlap = append(pa.Overlap, Overlap{Target: pb.Target, Files: shared})
+				pb.Overlap = append(pb.Overlap, Overlap{Target: pa.Target, Files: shared})
+			}
+		}
+	}
 }
 
 func sortPanes(panes []Pane) {

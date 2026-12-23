@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +34,7 @@ type gitCache struct {
 	wg    sync.WaitGroup // in-flight refreshes, for tests
 	mu    sync.Mutex
 	repo  map[string]*repoEntry // by pane path
+	sess  map[string]*sessEntry // by root + "\x00" + session start
 	pr    map[string]*prEntry   // by root + "\x00" + branch
 	swept time.Time
 }
@@ -40,6 +42,19 @@ type gitCache struct {
 type repoEntry struct {
 	info     *GitInfo // nil outside a repository; PR is never set here
 	detached bool
+	at, used time.Time
+	fetched  bool
+	busy     bool
+}
+
+// sessStats is what a session changed in its repository.
+type sessStats struct {
+	base                    string
+	commits, added, deleted int
+}
+
+type sessEntry struct {
+	stats    sessStats
 	at, used time.Time
 	fetched  bool
 	busy     bool
@@ -59,6 +74,7 @@ func newGitCache() *gitCache {
 		gh:   err == nil,
 		sem:  make(chan struct{}, gitMaxProcs),
 		repo: map[string]*repoEntry{},
+		sess: map[string]*sessEntry{},
 		pr:   map[string]*prEntry{},
 	}
 }
@@ -83,8 +99,9 @@ func (c *gitCache) exec(dir, name string, args ...string) ([]byte, error) {
 }
 
 // info returns the last known state of the repository at path, or nil when path is not
-// in a repository or has not been looked at yet. It never waits on git or gh.
-func (c *gitCache) info(path string, now time.Time) *GitInfo {
+// in a repository or has not been looked at yet; since (zero without a session) scopes
+// the session stats. It never waits on git or gh.
+func (c *gitCache) info(path string, since, now time.Time) *GitInfo {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.sweep(now)
@@ -103,10 +120,30 @@ func (c *gitCache) info(path string, now time.Time) *GitInfo {
 		return nil
 	}
 	g := *e.info
+	if !since.IsZero() {
+		st := c.sessFor(g.Root, since, now)
+		g.SessionBase, g.Commits, g.Added, g.Deleted = st.base, st.commits, st.added, st.deleted
+	}
 	if cfg.Git.PR && c.gh && !e.detached && !slices.Contains(defaultBranches, g.Branch) {
 		g.PR = c.prFor(g.Root, g.Branch, now)
 	}
 	return &g
+}
+
+// sessFor is info's session half; c.mu is held.
+func (c *gitCache) sessFor(root string, since, now time.Time) sessStats {
+	key := root + "\x00" + strconv.FormatInt(since.Unix(), 10)
+	e := c.sess[key]
+	if e == nil {
+		e = &sessEntry{}
+		c.sess[key] = e
+	}
+	e.used = now
+	if !e.busy && (!e.fetched || now.Sub(e.at) >= gitRepoTTL) {
+		e.busy = true
+		c.wg.Go(func() { c.refreshSess(e, root, since, now) })
+	}
+	return e.stats
 }
 
 // prFor is info's PR half; c.mu is held.
@@ -137,6 +174,11 @@ func (c *gitCache) sweep(now time.Time) {
 			delete(c.repo, k)
 		}
 	}
+	for k, e := range c.sess {
+		if !e.busy && now.Sub(e.used) > gitEvictIdle {
+			delete(c.sess, k)
+		}
+	}
 	for k, e := range c.pr {
 		if !e.busy && now.Sub(e.used) > gitEvictIdle {
 			delete(c.pr, k)
@@ -158,22 +200,113 @@ func (c *gitCache) readRepo(path string) (*GitInfo, bool) {
 	if err != nil || len(lines) != 3 {
 		return nil, false
 	}
-	g := &GitInfo{Root: lines[0], Worktree: lines[1] != lines[2]}
-	detached := false
-	if out, err := c.exec(path, "git", "symbolic-ref", "-q", "--short", "HEAD"); err == nil {
-		g.Branch = strings.TrimSpace(string(out))
-	} else if out, err := c.exec(path, "git", "rev-parse", "--short", "HEAD"); err == nil {
-		g.Branch, detached = strings.TrimSpace(string(out)), true
-	}
+	g := &GitInfo{Root: lines[0], Worktree: lines[1] != lines[2], Common: lines[2]}
 	// No optional locks: never contend with the agent's own git commands for index.lock.
-	if out, err := c.exec(g.Root, "git", "--no-optional-locks", "status", "--porcelain=v1", "-uno"); err == nil {
-		g.Dirty = strings.Count(string(out), "\n")
+	out, err = c.exec(g.Root, "git", "--no-optional-locks", "status", "--porcelain=v2", "--branch", "-uno")
+	if err != nil {
+		return g, false
+	}
+	detached := parseStatus(string(out), g)
+	if detached {
+		if out, err := c.exec(g.Root, "git", "rev-parse", "--short", "HEAD"); err == nil {
+			g.Branch = strings.TrimSpace(string(out))
+		}
+	}
+	if out, err := c.exec(g.Root, "git", "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"); err == nil {
+		g.Base = strings.TrimSpace(string(out))
+	}
+	if _, name, ok := strings.Cut(g.Base, "/"); ok && name != g.Branch {
+		if out, err := c.exec(g.Root, "git", "rev-list", "--count", "HEAD.."+g.Base); err == nil {
+			g.BaseBehind, _ = strconv.Atoi(strings.TrimSpace(string(out)))
+		}
 	}
 	return g, detached
 }
 
+// parseStatus fills branch, upstream, ahead/behind and dirty from `git status --porcelain=v2
+// --branch`; it reports a detached HEAD.
+func parseStatus(out string, g *GitInfo) (detached bool) {
+	hasAB := false
+	for line := range strings.Lines(out) {
+		line = strings.TrimRight(line, "\n")
+		rest, header := strings.CutPrefix(line, "# ")
+		if !header {
+			if line != "" {
+				g.Dirty++
+			}
+			continue
+		}
+		key, val, _ := strings.Cut(rest, " ")
+		switch key {
+		case "branch.head":
+			if val == "(detached)" {
+				detached = true
+			} else {
+				g.Branch = val
+			}
+		case "branch.upstream":
+			g.Upstream = val
+		case "branch.ab": // "+1 -2"
+			hasAB = true
+			a, b, _ := strings.Cut(val, " ")
+			g.Ahead, _ = strconv.Atoi(strings.TrimPrefix(a, "+"))
+			g.Behind, _ = strconv.Atoi(strings.TrimPrefix(b, "-"))
+		}
+	}
+	// A configured upstream without counts is gone on the remote: nothing is pushed there.
+	if !hasAB {
+		g.Upstream = ""
+	}
+	return detached
+}
+
+func (c *gitCache) refreshSess(e *sessEntry, root string, since, now time.Time) {
+	st := c.readSess(root, since)
+	c.mu.Lock()
+	e.stats = st
+	e.at, e.fetched, e.busy = now, true, false
+	c.mu.Unlock()
+}
+
+// readSess compares HEAD and the work tree with the last commit before the session started.
+func (c *gitCache) readSess(root string, since time.Time) sessStats {
+	var st sessStats
+	out, err := c.exec(root, "git", "rev-list", "-1", "--before="+since.UTC().Format(time.RFC3339), "HEAD")
+	if st.base = strings.TrimSpace(string(out)); err != nil || st.base == "" {
+		return sessStats{}
+	}
+	if out, err := c.exec(root, "git", "rev-list", "--count", st.base+"..HEAD"); err == nil {
+		st.commits, _ = strconv.Atoi(strings.TrimSpace(string(out)))
+	}
+	if out, err := c.exec(root, "git", "--no-optional-locks", "diff", "--shortstat", st.base); err == nil {
+		st.added, st.deleted = parseShortstat(string(out))
+	}
+	return st
+}
+
+// parseShortstat reads " 3 files changed, 10 insertions(+), 2 deletions(-)".
+func parseShortstat(s string) (added, deleted int) {
+	for part := range strings.SplitSeq(s, ",") {
+		f := strings.Fields(part)
+		if len(f) < 2 {
+			continue
+		}
+		n, err := strconv.Atoi(f[0])
+		if err != nil {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(f[1], "insertion"):
+			added = n
+		case strings.HasPrefix(f[1], "deletion"):
+			deleted = n
+		}
+	}
+	return added, deleted
+}
+
 func (c *gitCache) refreshPR(e *prEntry, root, branch string, now time.Time) {
-	out, err := c.exec(root, "gh", "pr", "view", branch, "--json", "number,state,reviewDecision,statusCheckRollup,url")
+	out, err := c.exec(root, "gh", "pr", "view", branch, "--json", "number,state,reviewDecision,statusCheckRollup,url,comments,reviews")
 	var pr *PRInfo
 	keep := false
 	switch {
@@ -193,9 +326,20 @@ func (c *gitCache) refreshPR(e *prEntry, root, branch string, now time.Time) {
 }
 
 type ghCheck struct {
+	Name       string `json:"name"`       // CheckRun
+	Context    string `json:"context"`    // StatusContext
 	Status     string `json:"status"`     // CheckRun: QUEUED, IN_PROGRESS, COMPLETED, ...
 	Conclusion string `json:"conclusion"` // CheckRun, once COMPLETED
 	State      string `json:"state"`      // StatusContext: SUCCESS, FAILURE, ERROR, PENDING, EXPECTED
+}
+
+// failed is a completed check that did not pass.
+func (ch ghCheck) failed() bool {
+	switch ch.Conclusion {
+	case "FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE":
+		return true
+	}
+	return ch.Conclusion == "" && (ch.State == "FAILURE" || ch.State == "ERROR")
 }
 
 func parsePR(b []byte) (*PRInfo, error) {
@@ -205,6 +349,12 @@ func parsePR(b []byte) (*PRInfo, error) {
 		ReviewDecision    string    `json:"reviewDecision"`
 		StatusCheckRollup []ghCheck `json:"statusCheckRollup"`
 		URL               string    `json:"url"`
+		Comments          []struct {
+			CreatedAt time.Time `json:"createdAt"`
+		} `json:"comments"`
+		Reviews []struct {
+			SubmittedAt time.Time `json:"submittedAt"`
+		} `json:"reviews"`
 	}
 	if err := json.Unmarshal(b, &v); err != nil {
 		return nil, err
@@ -212,7 +362,24 @@ func parsePR(b []byte) (*PRInfo, error) {
 	if v.Number == 0 {
 		return nil, errors.New("gh: no pr number")
 	}
-	return &PRInfo{Number: v.Number, State: v.State, Review: v.ReviewDecision, URL: v.URL, Checks: rollup(v.StatusCheckRollup)}, nil
+	pr := &PRInfo{Number: v.Number, State: v.State, Review: v.ReviewDecision, URL: v.URL, Checks: rollup(v.StatusCheckRollup)}
+	for _, ch := range v.StatusCheckRollup {
+		if name := firstNonEmpty(ch.Name, ch.Context); ch.failed() && !slices.Contains(pr.Failing, name) {
+			pr.Failing = append(pr.Failing, name)
+		}
+	}
+	pr.Comments = len(v.Comments) + len(v.Reviews)
+	for _, c := range v.Comments {
+		if c.CreatedAt.After(pr.CommentAt) {
+			pr.CommentAt = c.CreatedAt
+		}
+	}
+	for _, r := range v.Reviews {
+		if r.SubmittedAt.After(pr.CommentAt) {
+			pr.CommentAt = r.SubmittedAt
+		}
+	}
+	return pr, nil
 }
 
 // rollup reduces checks to fail over pending over pass; "" when there are none.

@@ -81,15 +81,18 @@ func (f *fakeRepo) run(dir, name string, args ...string) ([]byte, error) {
 	switch {
 	case strings.HasPrefix(cmd, "git rev-parse --path-format"):
 		return []byte("/repo\n/repo/.git\n/repo/.git\n"), nil
-	case strings.HasPrefix(cmd, "git symbolic-ref"):
-		if f.branch == "" {
-			return nil, errors.New("exit status 1")
-		}
-		return []byte(f.branch + "\n"), nil
+	case strings.HasPrefix(cmd, "git symbolic-ref"): // no origin/HEAD
+		return nil, errors.New("exit status 1")
 	case strings.HasPrefix(cmd, "git rev-parse --short"):
 		return []byte("abc1234\n"), nil
 	case strings.Contains(cmd, " status "):
-		return []byte(" M a.go\nM  b.go\n"), nil
+		head := f.branch
+		if head == "" {
+			head = "(detached)"
+		}
+		return []byte("# branch.oid abc1234def\n# branch.head " + head + "\n" +
+			"1 .M N... 100644 100644 100644 1111111 1111111 a.go\n" +
+			"1 M. N... 100644 100644 100644 2222222 3333333 b.go\n"), nil
 	case name == "gh":
 		return []byte(f.ghOut), f.ghErr
 	}
@@ -116,11 +119,15 @@ func testCache(run runFunc) *gitCache {
 
 // settle asks twice with the refreshes in between, so the second answer includes the PR.
 func settle(c *gitCache, path string, now time.Time) *GitInfo {
-	c.info(path, now)
+	return settleSince(c, path, time.Time{}, now)
+}
+
+func settleSince(c *gitCache, path string, since, now time.Time) *GitInfo {
+	c.info(path, since, now)
 	c.wg.Wait()
-	c.info(path, now)
+	c.info(path, since, now)
 	c.wg.Wait()
-	return c.info(path, now)
+	return c.info(path, since, now)
 }
 
 func TestGitCachePR(t *testing.T) {
@@ -220,7 +227,7 @@ func TestGitCacheNonBlocking(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	start := time.Now()
 	for range 3 {
-		if g := c.info("/repo", now.Add(time.Second)); g != nil {
+		if g := c.info("/repo", time.Time{}, now.Add(time.Second)); g != nil {
 			t.Fatalf("info before the first refresh = %+v, want nil", *g)
 		}
 	}
@@ -232,14 +239,14 @@ func TestGitCacheNonBlocking(t *testing.T) {
 	if n := calls.Load(); n != 3 {
 		t.Errorf("runner calls = %d, want 3 (one refresh, single-flight)", n)
 	}
-	if g := c.info("/repo", now.Add(5*time.Second)); g == nil || g.Branch != "feature/x" {
+	if g := c.info("/repo", time.Time{}, now.Add(5*time.Second)); g == nil || g.Branch != "feature/x" {
 		t.Errorf("info after refresh = %+v", g)
 	}
 	c.wg.Wait()
 	if n := calls.Load(); n != 3 {
 		t.Errorf("fresh entry refreshed again: %d calls", n)
 	}
-	c.info("/repo", now.Add(12*time.Second))
+	c.info("/repo", time.Time{}, now.Add(12*time.Second))
 	c.wg.Wait()
 	if n := calls.Load(); n != 6 {
 		t.Errorf("stale entry not refreshed: %d calls, want 6", n)
@@ -263,7 +270,7 @@ func TestGitCacheConcurrencyBound(t *testing.T) {
 	})
 	now := time.Unix(1_800_000_000, 0)
 	for i := range 20 {
-		c.info(filepath.Join("/repo", string(rune('a'+i))), now)
+		c.info(filepath.Join("/repo", string(rune('a'+i))), time.Time{}, now)
 	}
 	c.wg.Wait()
 	if p := peak.Load(); p > gitMaxProcs || p < 2 {
@@ -275,11 +282,11 @@ func TestGitCacheEvict(t *testing.T) {
 	f := &fakeRepo{branch: "feature/x"}
 	c := testCache(f.run)
 	now := time.Unix(1_800_000_000, 0)
-	c.info("/old", now)
+	c.info("/old", time.Time{}, now)
 	c.wg.Wait()
-	c.info("/new", now.Add(5*time.Minute))
+	c.info("/new", time.Time{}, now.Add(5*time.Minute))
 	c.wg.Wait()
-	c.info("/new", now.Add(11*time.Minute))
+	c.info("/new", time.Time{}, now.Add(11*time.Minute))
 	c.wg.Wait()
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -291,7 +298,9 @@ func TestGitCacheEvict(t *testing.T) {
 	}
 }
 
-func TestGitCacheRealGit(t *testing.T) {
+// gitEnv isolates git from the user's config and returns a real-path temp dir and helpers.
+func gitEnv(t *testing.T) (tmp string, git func(dir string, args ...string) string, write func(path, s string)) {
+	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -311,7 +320,7 @@ func TestGitCacheRealGit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	git := func(dir string, args ...string) string {
+	git = func(dir string, args ...string) string {
 		t.Helper()
 		out, err := runCmd(dir, "git", args...)
 		if err != nil {
@@ -319,13 +328,20 @@ func TestGitCacheRealGit(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	write := func(path, s string) {
+	write = func(path, s string) {
 		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(path, []byte(s), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
+	return tmp, git, write
+}
 
+func TestGitCacheRealGit(t *testing.T) {
+	tmp, git, write := gitEnv(t)
 	top := filepath.Join(tmp, "main")
 	if err := os.MkdirAll(filepath.Join(top, "sub"), 0o755); err != nil {
 		t.Fatal(err)
@@ -350,24 +366,25 @@ func TestGitCacheRealGit(t *testing.T) {
 	if err := os.Mkdir(plain, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	common := filepath.Join(top, ".git")
 
 	cases := []struct {
 		name string
 		path string
 		want *GitInfo
 	}{
-		{"checkout subdir, dirty", filepath.Join(top, "sub"), &GitInfo{Root: top, Branch: "feature", Dirty: 2}},
-		{"linked worktree", wt, &GitInfo{Root: wt, Branch: "other", Worktree: true}},
-		{"detached head", det, &GitInfo{Root: det, Branch: sha, Worktree: true}},
+		{"checkout subdir, dirty", filepath.Join(top, "sub"), &GitInfo{Root: top, Common: common, Branch: "feature", Dirty: 2}},
+		{"linked worktree", wt, &GitInfo{Root: wt, Common: common, Branch: "other", Worktree: true}},
+		{"detached head", det, &GitInfo{Root: det, Common: common, Branch: sha, Worktree: true}},
 		{"not a repo", plain, nil},
 	}
 	c := newGitCache()
 	now := time.Unix(1_800_000_000, 0)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			c.info(tc.path, now)
+			c.info(tc.path, time.Time{}, now)
 			c.wg.Wait()
-			got := c.info(tc.path, now)
+			got := c.info(tc.path, time.Time{}, now)
 			switch {
 			case tc.want == nil && got != nil:
 				t.Errorf("info = %+v, want nil", *got)
@@ -375,6 +392,216 @@ func TestGitCacheRealGit(t *testing.T) {
 				t.Errorf("info = nil, want %+v", *tc.want)
 			case tc.want != nil && *got != *tc.want:
 				t.Errorf("info = %+v, want %+v", *got, *tc.want)
+			}
+		})
+	}
+}
+
+func TestGitUpstreamBaseSession(t *testing.T) {
+	tmp, git, write := gitEnv(t)
+	at := func(ts string) {
+		t.Setenv("GIT_AUTHOR_DATE", ts)
+		t.Setenv("GIT_COMMITTER_DATE", ts)
+	}
+	up := filepath.Join(tmp, "up")
+	at("2026-12-23T08:00:00Z")
+	git(tmp, "init", "-q", "-b", "main", up)
+	write(filepath.Join(up, "a.txt"), "a\n")
+	git(up, "add", ".")
+	git(up, "commit", "-q", "-m", "first")
+	first := git(up, "rev-parse", "HEAD")
+
+	cl := filepath.Join(tmp, "clone")
+	git(tmp, "clone", "-q", up, cl)
+	at("2026-12-23T08:30:00Z")
+	write(filepath.Join(up, "c.txt"), "c\n")
+	git(up, "add", ".")
+	git(up, "commit", "-q", "-m", "upstream moves on")
+	git(cl, "fetch", "-q")
+
+	// The session starts at 09:00: one commit and an uncommitted edit after that.
+	git(cl, "checkout", "-q", "-b", "feature", "--track", "origin/main")
+	git(cl, "reset", "-q", "--hard", first)
+	at("2026-12-23T10:00:00Z")
+	write(filepath.Join(cl, "b.txt"), "1\n2\n")
+	git(cl, "add", ".")
+	git(cl, "commit", "-q", "-m", "session work")
+	write(filepath.Join(cl, "a.txt"), "x\n")
+	onMain := filepath.Join(tmp, "on-main")
+	git(cl, "worktree", "add", "-q", onMain, "main")
+
+	since := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	now := time.Unix(1_800_000_000, 0)
+	c := newGitCache()
+	g := settleSince(c, cl, since, now)
+	want := GitInfo{Root: cl, Common: filepath.Join(cl, ".git"), Branch: "feature", Dirty: 1,
+		Upstream: "origin/main", Ahead: 1, Behind: 1, Base: "origin/main", BaseBehind: 1,
+		SessionBase: first, Commits: 1, Added: 3, Deleted: 1}
+	if g == nil || *g != want {
+		t.Fatalf("feature branch:\n got %+v\nwant %+v", g, want)
+	}
+	if !g.Unsaved() {
+		t.Error("ahead of upstream with a dirty file should be unsaved")
+	}
+
+	// On the base branch itself only the upstream counts apply; no session, no session stats.
+	g = settleSince(c, onMain, time.Time{}, now)
+	want = GitInfo{Root: onMain, Common: filepath.Join(cl, ".git"), Branch: "main", Worktree: true,
+		Upstream: "origin/main", Behind: 1, Base: "origin/main"}
+	if g == nil || *g != want {
+		t.Fatalf("base branch:\n got %+v\nwant %+v", g, want)
+	}
+	if g.Unsaved() {
+		t.Error("a clean branch behind its upstream is not unsaved")
+	}
+
+	// A session that started before any commit has no base to compare with.
+	if g = settleSince(c, cl, time.Date(2026, 12, 23, 7, 0, 0, 0, time.UTC), now); g.SessionBase != "" || g.Commits != 0 {
+		t.Errorf("session before history: %+v", g)
+	}
+}
+
+func TestParseStatus(t *testing.T) {
+	cases := []struct {
+		name     string
+		out      string
+		want     GitInfo
+		detached bool
+	}{
+		{"tracking", "# branch.oid 1a2b\n# branch.head feat\n# branch.upstream origin/feat\n# branch.ab +2 -5\n1 .M N... 100644 100644 100644 1 1 x.go\n",
+			GitInfo{Branch: "feat", Upstream: "origin/feat", Ahead: 2, Behind: 5, Dirty: 1}, false},
+		{"upstream gone", "# branch.oid 1a2b\n# branch.head feat\n# branch.upstream origin/feat\n",
+			GitInfo{Branch: "feat"}, false},
+		{"no upstream", "# branch.oid (initial)\n# branch.head main\n", GitInfo{Branch: "main"}, false},
+		{"detached", "# branch.oid 1a2b\n# branch.head (detached)\n2 R. N... 100644 100644 100644 1 1 R100 new.go\told.go\n",
+			GitInfo{Dirty: 1}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var g GitInfo
+			if d := parseStatus(tc.out, &g); g != tc.want || d != tc.detached {
+				t.Errorf("parseStatus = %+v detached=%v, want %+v detached=%v", g, d, tc.want, tc.detached)
+			}
+		})
+	}
+}
+
+func TestParseShortstat(t *testing.T) {
+	for in, want := range map[string][2]int{
+		" 3 files changed, 10 insertions(+), 2 deletions(-)\n": {10, 2},
+		" 1 file changed, 1 insertion(+)\n":                    {1, 0},
+		" 1 file changed, 4 deletions(-)\n":                    {0, 4},
+		"":                                                     {0, 0},
+	} {
+		if a, d := parseShortstat(in); a != want[0] || d != want[1] {
+			t.Errorf("parseShortstat(%q) = %d, %d, want %v", in, a, d, want)
+		}
+	}
+}
+
+const ghFailJSON = `{"number":7,"reviewDecision":"","state":"OPEN",` +
+	`"statusCheckRollup":[` +
+	`{"__typename":"CheckRun","conclusion":"FAILURE","name":"test","status":"COMPLETED","workflowName":"ci"},` +
+	`{"__typename":"CheckRun","conclusion":"FAILURE","name":"test","status":"COMPLETED","workflowName":"nightly"},` +
+	`{"__typename":"CheckRun","conclusion":"SUCCESS","name":"build","status":"COMPLETED","workflowName":"ci"},` +
+	`{"__typename":"CheckRun","conclusion":"TIMED_OUT","name":"e2e","status":"COMPLETED","workflowName":"ci"},` +
+	`{"__typename":"CheckRun","conclusion":"","name":"lint","status":"IN_PROGRESS","workflowName":"ci"},` +
+	`{"__typename":"StatusContext","context":"ci/legacy","state":"ERROR","targetUrl":"https://example.com/4"},` +
+	`{"__typename":"StatusContext","context":"deploy/preview","state":"SUCCESS","targetUrl":"https://example.com/5"}` +
+	`],"url":"https://github.com/example/widgets/pull/7",` +
+	`"comments":[` +
+	`{"id":"IC_1","author":{"login":"alice"},"authorAssociation":"MEMBER","body":"looks off","createdAt":"2026-12-20T10:00:00Z","includesCreatedEdit":false,"isMinimized":false,"minimizedReason":"","reactionGroups":[],"url":"https://github.com/example/widgets/pull/7#issuecomment-1"},` +
+	`{"id":"IC_2","author":{"login":"bob"},"authorAssociation":"MEMBER","body":"agreed","createdAt":"2026-12-21T09:30:00Z","includesCreatedEdit":false,"isMinimized":false,"minimizedReason":"","reactionGroups":[],"url":"https://github.com/example/widgets/pull/7#issuecomment-2"}` +
+	`],"reviews":[` +
+	`{"id":"PRR_1","author":{"login":"carol"},"authorAssociation":"MEMBER","body":"","submittedAt":"2026-12-22T15:45:00Z","includesCreatedEdit":false,"reactionGroups":[],"state":"COMMENTED","commit":{"oid":"0123abcd"}}` +
+	`]}`
+
+func TestParsePRFailingAndComments(t *testing.T) {
+	pr, err := parsePR([]byte(ghFailJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := PRInfo{Number: 7, State: "OPEN", Checks: "fail", URL: "https://github.com/example/widgets/pull/7",
+		Failing: []string{"test", "e2e", "ci/legacy"}, Comments: 3, CommentAt: time.Date(2026, 12, 22, 15, 45, 0, 0, time.UTC)}
+	if !reflect.DeepEqual(*pr, want) {
+		t.Errorf("parsePR =\n %+v, want\n %+v", *pr, want)
+	}
+}
+
+func TestSetOverlaps(t *testing.T) {
+	tmp, git, write := gitEnv(t)
+	top := filepath.Join(tmp, "app")
+	git(tmp, "init", "-q", "-b", "main", top)
+	write(filepath.Join(top, "a.go"), "package a\n")
+	git(top, "add", ".")
+	git(top, "commit", "-q", "-m", "init")
+	wt := filepath.Join(tmp, "app-feature")
+	git(top, "worktree", "add", "-q", "-b", "feature", wt)
+	other := filepath.Join(tmp, "lib")
+	git(tmp, "init", "-q", "-b", "main", other)
+	if err := os.MkdirAll(filepath.Join(top, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	c := newGitCache()
+	now := time.Unix(1_800_000_000, 0)
+	pane := func(target, path string, files ...string) Pane {
+		return Pane{Target: target, Path: path, Agent: "claude", Sess: &Session{Files: files}, Git: settle(c, path, now)}
+	}
+	panes := []Pane{
+		pane("w:1.0", filepath.Join(top, "sub"), "x.go", filepath.Join(top, "a.go"), "/etc/hosts"),
+		pane("w:2.0", wt, "a.go", "sub/x.go", "b.go"),
+		pane("w:3.0", other, "a.go"),
+		pane("w:4.0", top, "c.go"),
+	}
+	setOverlaps(panes)
+	shared := []string{"a.go", "sub/x.go"}
+	if want := []Overlap{{Target: "w:2.0", Files: shared}}; !reflect.DeepEqual(panes[0].Overlap, want) {
+		t.Errorf("main checkout overlap = %+v, want %+v", panes[0].Overlap, want)
+	}
+	if want := []Overlap{{Target: "w:1.0", Files: shared}}; !reflect.DeepEqual(panes[1].Overlap, want) {
+		t.Errorf("worktree overlap = %+v, want %+v", panes[1].Overlap, want)
+	}
+	if panes[2].Overlap != nil || panes[3].Overlap != nil {
+		t.Errorf("unrelated panes overlap: %+v / %+v", panes[2].Overlap, panes[3].Overlap)
+	}
+}
+
+func TestClassifyUnpushed(t *testing.T) {
+	saved := cfg
+	t.Cleanup(func() { cfg = saved })
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	goal := now.Add(-20 * time.Minute)
+	done := func(g *GitInfo) Pane {
+		return Pane{Agent: "omp", TitleState: "idle", Git: g, Sess: &Session{
+			GoalAt: goal, LastTextAt: goal.Add(time.Minute), LastEvent: now.Add(-time.Minute), LastText: "DONE: shipped"}}
+	}
+	turn := func(g *GitInfo) Pane {
+		return Pane{Agent: "omp", TitleState: "idle", Git: g, Sess: &Session{
+			GoalAt: goal, LastTextAt: goal.Add(time.Minute), LastEvent: now.Add(-time.Minute), LastText: "all set"}}
+	}
+	working := Pane{Agent: "omp", TitleState: "working", Git: &GitInfo{Dirty: 2}, Sess: &Session{LastEvent: now}}
+	cases := []struct {
+		name, mode string
+		pane       Pane
+		want       Status
+		reason     string
+	}{
+		{"needs-you dirty", "needs-you", done(&GitInfo{Dirty: 3}), StNeed, "finished, 3 files uncommitted"},
+		{"needs-you ahead", "needs-you", turn(&GitInfo{Upstream: "origin/x", Ahead: 2}), StNeed, "finished, 2 commits not pushed"},
+		{"needs-you no upstream", "needs-you", done(&GitInfo{Commits: 1, Dirty: 1}), StNeed, "finished, 1 file uncommitted, 1 commit not pushed"},
+		{"needs-you clean", "needs-you", done(&GitInfo{Upstream: "origin/x", Commits: 4}), StDone, "shipped"},
+		{"needs-you no repo", "needs-you", done(nil), StDone, "shipped"},
+		{"needs-you working", "needs-you", working, StWorking, "thinking"},
+		{"mark leaves status", "mark", done(&GitInfo{Dirty: 3}), StDone, "shipped"},
+		{"off leaves status", "off", turn(&GitInfo{Ahead: 1, Upstream: "origin/x"}), StTurn, "your turn"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg = defaultConfig()
+			cfg.Git.Unpushed = tc.mode
+			if got, reason := classify(&tc.pane, now); got != tc.want || reason != tc.reason {
+				t.Errorf("classify = %s %q, want %s %q", got, reason, tc.want, tc.reason)
 			}
 		})
 	}
