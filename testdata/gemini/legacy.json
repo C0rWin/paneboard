@@ -1,0 +1,11 @@
+{
+  "sessionId": "5f1c2a9e-1111-4c1d-9a7e-000000000006",
+  "projectHash": "9c2d",
+  "startTime": "2026-12-23T14:00:00.000Z",
+  "lastUpdated": "2026-12-23T14:00:04.000Z",
+  "messages": [
+    {"id": "u-1", "timestamp": "2026-12-23T14:00:00.000Z", "type": "user", "content": "bump the go version"},
+    {"id": "g-1", "timestamp": "2026-12-23T14:00:02.000Z", "type": "gemini", "content": "Updating go.mod.", "tokens": {"input": 150, "output": 25, "cached": 0, "thoughts": 0, "tool": 0, "total": 175},
+     "toolCalls": [{"id": "write_file_1", "name": "write_file", "args": {"file_path": "/work/demo/go.mod", "content": "module demo\n\ngo 1.26\n"}, "status": "executing", "timestamp": "2026-12-23T14:00:03.000Z", "displayName": "WriteFile"}]}
+  ]
+}

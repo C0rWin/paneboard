@@ -1,0 +1,10 @@
+{"sessionId":"5f1c2a9e-1111-4c1d-9a7e-000000000005","projectHash":"0f3a","startTime":"2026-12-23T13:00:00.000Z","lastUpdated":"2026-12-23T13:00:00.000Z","kind":"main"}
+{"id":"ctx-1","timestamp":"2026-12-23T13:00:00.100Z","type":"user","content":[{"text":"<session_context>\nWorkspace: /work/demo\n</session_context>"}]}
+{"id":"u-1","timestamp":"2026-12-23T13:00:01.000Z","type":"user","content":[{"text":"list the open TODOs"}]}
+{"id":"g-1","timestamp":"2026-12-23T13:00:03.000Z","type":"gemini","content":"There are three TODOs.","tokens":{"input":100,"output":10,"cached":0,"thoughts":0,"tool":0,"total":110},"model":"gemini-2.5-pro"}
+{"id":"u-2","timestamp":"2026-12-23T13:01:00.000Z","type":"user","content":[{"text":"delete them all"}]}
+{"id":"g-2","timestamp":"2026-12-23T13:01:02.000Z","type":"gemini","content":"Deleting all three.","tokens":{"input":120,"output":10,"cached":0,"thoughts":0,"tool":0,"total":130},"model":"gemini-2.5-pro"}
+{"$rewindTo":"u-2"}
+{"id":"s-1","timestamp":"2026-12-23T13:02:00.000Z","type":"user","content":[{"text":"<state_snapshot>\n<overall_goal>List the open TODOs.</overall_goal>\n</state_snapshot>"}]}
+{"id":"s-2","timestamp":"2026-12-23T13:02:00.100Z","type":"gemini","content":[{"text":"Got it. Thanks for the additional context!"}]}
+{"$patch":{"removeIds":["ctx-1"],"orderIds":["s-1","s-2","u-1","g-1"]}}
