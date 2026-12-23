@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -249,7 +250,7 @@ func TestReviewStoreRoundTrip(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	path := reviewsPath()
 	s, err := loadReviews(path)
-	if err != nil || len(s) != 0 || s.last("k") != nil {
+	if err != nil || len(s) != 0 || s.last("k", "/r") != nil {
 		t.Fatalf("missing store should read empty: %v %v", s, err)
 	}
 	at := time.Date(2026, 12, 23, 14, 0, 0, 0, time.UTC)
@@ -274,7 +275,7 @@ func TestReviewStoreRoundTrip(t *testing.T) {
 	if got := s["/sess/one.jsonl"].Rounds; len(got) != 2 || !got[1].At.Equal(r2.At) || got[1].File != r2.File || got[1].Base != "h1" {
 		t.Errorf("rounds = %+v", got)
 	}
-	if last := s.last("/sess/one.jsonl"); last == nil || last.Head != "h2" {
+	if last := s.last("/sess/one.jsonl", "/repo"); last == nil || last.Head != "h2" {
 		t.Errorf("last = %+v", last)
 	}
 	sent := s.sent("/sess/one.jsonl")
@@ -330,14 +331,22 @@ type reviewFake struct {
 	head    string
 	commits int
 	args    [][]string
+	dirs    []string
+	repos   map[string]*GitInfo
 	res     reviewResult
 	saved   []reviewRound
 	keys    []string
 }
 
 func (f *reviewFake) reviewHead(string, string) (string, int, error) { return f.head, f.commits, nil }
+func (f *reviewFake) repoState(dir string, _ time.Time) (*GitInfo, error) {
+	if g := f.repos[dir]; g != nil {
+		return g, nil
+	}
+	return nil, errors.New("no git repository at " + dir)
+}
 func (f *reviewFake) reviewCmd(dir string, args []string) (*exec.Cmd, error) {
-	f.args = append(f.args, args)
+	f.args, f.dirs = append(f.args, args), append(f.dirs, dir)
 	return exec.Command("true"), nil
 }
 func (f *reviewFake) collectReview(reviewJob) (reviewResult, error) { return f.res, nil }
@@ -359,6 +368,7 @@ func TestReviewFlow(t *testing.T) {
 	}
 	m.syncSel()
 	p := *m.selected()
+	f.repos = map[string]*GitInfo{p.Git.Root: p.Git}
 	press := func(k string) tea.Cmd {
 		_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)})
 		return cmd
@@ -415,6 +425,63 @@ func TestReviewFlow(t *testing.T) {
 	}
 	if m.review.job.sent["a"] != true {
 		t.Error("ids of the earlier round should be passed on to skip them")
+	}
+}
+
+// TestReviewPicksRepo: a session that edited several checkouts asks which one to review,
+// and keeps the rounds of each apart.
+func TestReviewPicksRepo(t *testing.T) {
+	f := &reviewFake{demoBackend: newDemo(time.Now()), head: "h1"}
+	m := &model{agentsOnly: true, be: f, reviews: reviewStore{}, ta: newComposer()}
+	m.reload()
+	m.Update(tea.WindowSizeMsg{Width: 200, Height: 60})
+	for i, pi := range m.view {
+		if m.st.Panes[pi].ID == "%6" {
+			m.cur = i
+		}
+	}
+	m.syncSel()
+	p := m.selected()
+	a := &GitInfo{Root: "/w/worktrees/feat-a", Files: 2, SessionBase: "b1", Commits: 1}
+	b := &GitInfo{Root: "/w/worktrees/feat-b", Files: 1, Dirty: 3}
+	p.Path, p.Git, p.Repos = "/w", a, []*GitInfo{a, b}
+	f.repos = map[string]*GitInfo{a.Root: a, b.Root: b}
+	press := func(k string) tea.Cmd {
+		_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)})
+		return cmd
+	}
+
+	if cmd := press("R"); cmd != nil || m.mode != modeReviewRepo {
+		t.Fatalf("R should ask for the repository first, mode %v", m.mode)
+	}
+	if got := ansi.Strip(m.footer()); !strings.Contains(got, "review:  [1] feat-a · 2 files  [2] feat-b · 1 file  esc") {
+		t.Errorf("prompt = %q", got)
+	}
+	if press("7") != nil || m.mode != modeReviewRepo {
+		t.Error("a number past the list should be ignored")
+	}
+	if cmd := press("2"); cmd == nil || f.dirs[0] != b.Root || strings.Join(f.args[0], " ") != "-w" {
+		t.Fatalf("2 should review feat-b's working tree, got %v in %v", f.args, f.dirs)
+	}
+
+	f.res = reviewResult{text: "x", prefill: "x", round: reviewRound{Head: "h1", Comments: 1, IDs: []string{"c1"}}}
+	m.Update(reviewMsg{job: m.review.job, res: f.res})
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if len(f.saved) != 1 || f.saved[0].Repo != b.Root {
+		t.Fatalf("the round should name its repository, got %+v", f.saved)
+	}
+	m.selID = "%6"
+	m.refreshView()
+	if view := ansi.Strip(m.View()); !strings.Contains(view, "repos: feat-a 2 · feat-b 1") || !strings.Contains(view, "ago · feat-b") {
+		t.Errorf("the detail pane should list the edited repositories and the reviewed one:\n%s", view)
+	}
+
+	// The round in feat-b must not turn feat-a's first review into a "since last round" one.
+	p = m.selected()
+	p.Git, p.Repos = a, []*GitInfo{a, b}
+	press("R")
+	if cmd := press("1"); cmd == nil || m.mode != modeList || f.dirs[1] != a.Root || strings.Join(f.args[1], " ") != "-r b1..HEAD" {
+		t.Errorf("feat-a should get its own first round, got %v in %v, mode %v", f.args, f.dirs, m.mode)
 	}
 }
 

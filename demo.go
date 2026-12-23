@@ -373,6 +373,7 @@ func (d *demoBackend) adapter(name string) Adapter { return demoAdapter{name} }
 var errDemoReview = errors.New("tuicr does not run in the demo")
 
 func (d *demoBackend) reviewHead(string, string) (string, int, error) { return "", 0, errDemoReview }
+func (d *demoBackend) repoState(string, time.Time) (*GitInfo, error)  { return nil, errDemoReview }
 func (d *demoBackend) reviewCmd(string, []string) (*exec.Cmd, error)  { return nil, errDemoReview }
 func (d *demoBackend) collectReview(reviewJob) (reviewResult, error) {
 	return reviewResult{}, errDemoReview

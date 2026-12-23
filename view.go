@@ -255,6 +255,8 @@ func (m *model) footer() string {
 		return keys("↑↓", fmt.Sprintf("%d matches for %q", len(m.hits), m.query), "enter", "open", "f", "new search", "esc", "back")
 	case modeReviewChoice:
 		return " " + titleStyle.Render(m.reviewPrompt())
+	case modeReviewRepo:
+		return " " + titleStyle.Render(m.repoPrompt())
 	}
 	if m.note != "" {
 		return " " + titleStyle.Render(m.note)
@@ -545,6 +547,9 @@ func (m *model) detailLines(w, h int) []string {
 	}
 	add(statusBadge(p.Status) + "  " + dimStyle.Render(strings.Join(meta, " · ")))
 	warn := lipgloss.NewStyle().Foreground(statusColor[StNeed])
+	if l := reposLine(p); l != "" {
+		add(dimStyle.Render(ansi.Truncate(l, w, "…")))
+	}
 	if g := p.Git; g != nil {
 		for _, l := range gitLines(g, now) {
 			add(ansi.Truncate(l, w, "…"))
@@ -996,7 +1001,33 @@ func gitLines(g *GitInfo, now time.Time) []string {
 // reviewLine is "review: round 2 · 5 comments sent 14m ago".
 func reviewLine(l *reviewLog, now time.Time) string {
 	last := l.Rounds[len(l.Rounds)-1]
-	return fmt.Sprintf("review: round %d · %s sent %s ago", len(l.Rounds), plural(last.Comments, "comment"), ago(now.Sub(last.At)))
+	s := fmt.Sprintf("review: round %d · %s sent %s ago", len(l.Rounds), plural(last.Comments, "comment"), ago(now.Sub(last.At)))
+	if last.Repo != "" {
+		s += " · " + filepath.Base(last.Repo)
+	}
+	return s
+}
+
+// reposLine names where the git line below comes from when that is not the pane path:
+// the repositories a session edited from outside them, newest first.
+func reposLine(p *Pane) string {
+	if len(p.Repos) == 0 || (len(p.Repos) == 1 && p.Git != nil && within(p.Path, p.Git.Root)) {
+		return ""
+	}
+	parts := make([]string, len(p.Repos))
+	for i, g := range p.Repos {
+		parts[i] = fmt.Sprintf("%s %d", filepath.Base(g.Root), g.Files)
+	}
+	if len(parts) == 1 {
+		return "repo: " + shortPath(p.Repos[0].Root)
+	}
+	return "repos: " + strings.Join(parts, " · ")
+}
+
+// within says whether path is root or below it.
+func within(path, root string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
 }
 
 // composerChrome counts the composer's lines around the text: blank, note, borders.

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,6 +28,7 @@ const (
 	modeReply
 	modeSnooze
 	modeReviewChoice
+	modeReviewRepo
 )
 
 type replyKind int
@@ -115,8 +117,9 @@ type model struct {
 }
 
 // reviewChoice is a review about to launch: everything since the session started, or only
-// what came after the last round.
+// what came after the last round; repos are offered first when the session edited several.
 type reviewChoice struct {
+	repos          []*GitInfo
 	job            reviewJob
 	all, fresh     reviewRange
 	allOK, freshOK bool
@@ -136,6 +139,7 @@ type backend interface {
 	adapter(name string) Adapter
 	diff(p Pane) (string, error)
 	reviewHead(dir, since string) (head string, commits int, err error)
+	repoState(dir string, since time.Time) (*GitInfo, error)
 	reviewCmd(dir string, args []string) (*exec.Cmd, error)
 	collectReview(job reviewJob) (reviewResult, error)
 	reviews() (reviewStore, error)
@@ -334,36 +338,89 @@ func (m *model) toggleDiff() tea.Cmd {
 	}
 }
 
-// startReview opens tuicr on the selected agent's changes; after a first round it asks
-// whether to review only what came since.
+// startReview opens tuicr on the selected agent's changes, first asking which repository
+// when the session edited several.
 func (m *model) startReview() tea.Cmd {
 	p := m.selected()
-	switch {
-	case p == nil || p.Agent == "":
+	if p == nil || p.Agent == "" {
 		m.note = "not an agent session"
 		return nil
-	case p.Git == nil:
-		m.note = "no git repository at " + shortPath(p.Path)
-		return nil
 	}
+	repos := slices.Clone(p.Repos)
+	if p.Git != nil && !slices.ContainsFunc(repos, func(g *GitInfo) bool { return g.Root == p.Git.Root }) {
+		repos = append(repos, p.Git)
+	}
+	switch len(repos) {
+	case 0:
+		m.note = "no git repository at " + shortPath(p.Path) + " or around the files it edited"
+		return nil
+	case 1:
+		return m.reviewIn(p, repos[0].Root)
+	}
+	m.review = reviewChoice{repos: repos[:min(len(repos), 9)]} // picked with keys 1-9
+	m.mode, m.note = modeReviewRepo, ""
+	return nil
+}
+
+func (m *model) updateReviewRepo(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	k := msg.String()
+	if k == "esc" {
+		m.mode = modeList
+		return m, nil
+	}
+	n, err := strconv.Atoi(k)
+	if err != nil || n < 1 || n > len(m.review.repos) {
+		return m, nil
+	}
+	m.mode = modeList
+	if p := m.selected(); p != nil {
+		return m, m.reviewIn(p, m.review.repos[n-1].Root)
+	}
+	return m, nil
+}
+
+// repoPrompt lists the repositories the session edited, newest edit first.
+func (m *model) repoPrompt() string {
+	parts := []string{"review:"}
+	for i, g := range m.review.repos {
+		s := fmt.Sprintf("[%d] %s", i+1, filepath.Base(g.Root))
+		if g.Files > 0 {
+			s += " · " + plural(g.Files, "file")
+		}
+		parts = append(parts, s)
+	}
+	return strings.Join(append(parts, "esc"), "  ")
+}
+
+// reviewIn reviews the session's changes in the repository at root; after a first round
+// there it asks whether to review only what came since.
+func (m *model) reviewIn(p *Pane, root string) tea.Cmd {
 	key := reviewKey(p)
-	last := m.reviews.last(key)
 	since := ""
-	if last != nil {
+	if last := m.reviews.last(key, root); last != nil {
 		since = last.Head
 	}
-	dir := firstNonEmpty(p.Git.Root, p.Path)
-	head, n, err := m.be.reviewHead(dir, since)
+	head, n, err := m.be.reviewHead(root, since)
 	if err != nil {
 		m.note = "review: " + err.Error()
 		return nil
 	}
-	m.review = reviewChoice{job: reviewJob{pane: p.ID, target: p.Target, key: key, dir: dir, head: head, sent: m.reviews.sent(key)}}
-	m.review.all, m.review.allOK = sessionRange(p.Git)
+	// The daemon keeps only the pane's main repository fresh; read this one now.
+	var started time.Time
+	if p.Sess != nil {
+		started = p.Sess.Started
+	}
+	g, err := m.be.repoState(root, started)
+	if err != nil {
+		m.note = "review: " + err.Error()
+		return nil
+	}
+	m.review = reviewChoice{job: reviewJob{pane: p.ID, target: p.Target, key: key, dir: g.Root, head: head, sent: m.reviews.sent(key)}}
+	m.review.all, m.review.allOK = sessionRange(g)
 	if since == "" {
 		return m.launchReview(m.review.all, m.review.allOK, "nothing to review: no commits or changes since the session started")
 	}
-	m.review.fresh, m.review.freshOK = newRange(p.Git, since, head, n)
+	m.review.fresh, m.review.freshOK = newRange(g, since, head, n)
 	m.mode, m.note = modeReviewChoice, ""
 	return nil
 }
@@ -443,6 +500,7 @@ func (m *model) composeReview(msg reviewMsg) tea.Cmd {
 	m.selID, m.filter = p.ID, ""
 	m.refreshView()
 	m.diff = diffMsg{}
+	msg.res.round.Repo = msg.job.dir
 	m.reply = replyCtx{id: p.ID, target: p.Target, adapter: a, review: &msg.res, reviewKey: msg.job.key}
 	m.mode = modeReply
 	m.ta.Reset()
@@ -524,6 +582,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateReply(msg)
 		case modeReviewChoice:
 			return m.updateReviewChoice(msg)
+		case modeReviewRepo:
+			return m.updateReviewRepo(msg)
 		}
 		return m.updateList(msg)
 	}

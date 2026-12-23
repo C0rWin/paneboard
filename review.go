@@ -89,6 +89,7 @@ type reviewRound struct {
 	Comments int       `json:"comments"`
 	IDs      []string  `json:"ids"`
 	File     string    `json:"file"`
+	Repo     string    `json:"repo,omitempty"` // checkout reviewed; a session may edit several
 }
 
 type reviewLog struct {
@@ -105,9 +106,14 @@ func reviewKey(p *Pane) string {
 	return p.Path
 }
 
-func (s reviewStore) last(key string) *reviewRound {
-	if l := s[key]; l != nil && len(l.Rounds) > 0 {
-		return &l.Rounds[len(l.Rounds)-1]
+// last is the session's latest round in repo; rounds recorded without a repo match any.
+func (s reviewStore) last(key, repo string) *reviewRound {
+	if l := s[key]; l != nil {
+		for i := len(l.Rounds) - 1; i >= 0; i-- {
+			if r := &l.Rounds[i]; r.Repo == repo || r.Repo == "" {
+				return r
+			}
+		}
 	}
 	return nil
 }
@@ -355,6 +361,10 @@ type reviewMsg struct {
 }
 
 var errNoTuicr = errors.New("install tuicr: brew install tuicr")
+
+func (liveBackend) repoState(dir string, since time.Time) (*GitInfo, error) {
+	return repoState(dir, since)
+}
 
 func (liveBackend) reviewHead(dir, since string) (string, int, error) {
 	out, err := runCmd(dir, "git", "rev-parse", "HEAD")

@@ -156,6 +156,7 @@ type GitInfo struct {
 	Branch   string  `json:"branch"`
 	Worktree bool    `json:"worktree,omitempty"` // a linked worktree, not the main checkout
 	Dirty    int     `json:"dirty,omitempty"`    // changed files
+	Files    int     `json:"files,omitempty"`    // session-edited files in it, in Pane.Repos
 	PR       *PRInfo `json:"pr,omitempty"`
 
 	Upstream   string `json:"upstream,omitempty"` // "" when the branch tracks nothing
@@ -197,25 +198,26 @@ type PRInfo struct {
 }
 
 type Pane struct {
-	ID         string    `json:"id"`
-	Target     string    `json:"target"`
-	Window     string    `json:"window"`
-	Cmd        string    `json:"cmd"`
-	Path       string    `json:"path"`
-	Title      string    `json:"title"`
-	Agent      string    `json:"agent,omitempty"`
-	TitleState string    `json:"title_state,omitempty"`
-	Task       string    `json:"task,omitempty"`
-	Need       string    `json:"need,omitempty"`
-	Active     bool      `json:"active"`
-	Activity   time.Time `json:"activity"`
-	Status     Status    `json:"status"`
-	Reason     string    `json:"reason,omitempty"`
-	Acked      bool      `json:"acked,omitempty"`
-	Snoozed    time.Time `json:"snoozed,omitempty"` // muted until then
-	Sess       *Session  `json:"session,omitempty"`
-	Git        *GitInfo  `json:"git,omitempty"`
-	Overlap    []Overlap `json:"overlap,omitempty"`
+	ID         string     `json:"id"`
+	Target     string     `json:"target"`
+	Window     string     `json:"window"`
+	Cmd        string     `json:"cmd"`
+	Path       string     `json:"path"`
+	Title      string     `json:"title"`
+	Agent      string     `json:"agent,omitempty"`
+	TitleState string     `json:"title_state,omitempty"`
+	Task       string     `json:"task,omitempty"`
+	Need       string     `json:"need,omitempty"`
+	Active     bool       `json:"active"`
+	Activity   time.Time  `json:"activity"`
+	Status     Status     `json:"status"`
+	Reason     string     `json:"reason,omitempty"`
+	Acked      bool       `json:"acked,omitempty"`
+	Snoozed    time.Time  `json:"snoozed,omitempty"` // muted until then
+	Sess       *Session   `json:"session,omitempty"`
+	Git        *GitInfo   `json:"git,omitempty"`   // the pane path's repository, else the newest edited one
+	Repos      []*GitInfo `json:"repos,omitempty"` // repositories the session edited, newest edit first
+	Overlap    []Overlap  `json:"overlap,omitempty"`
 }
 
 type State struct {

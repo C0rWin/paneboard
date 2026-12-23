@@ -181,6 +181,13 @@ func (d *daemon) tick(now time.Time) error {
 				since = p.Sess.Started
 			}
 			p.Git = d.git.info(p.Path, since, now)
+			if p.Sess != nil {
+				p.Repos = d.git.sessionRepos(p.Path, p.Sess.Files, now)
+			}
+			// Agents started outside a checkout often work in worktrees below it.
+			if p.Git == nil && len(p.Repos) > 0 {
+				p.Git = d.git.info(p.Repos[0].Root, since, now)
+			}
 		}
 		p.Status, p.Reason = classify(&p, now)
 		d.hist.observe(&p, now)
@@ -224,7 +231,7 @@ func (d *daemon) tick(now time.Time) error {
 }
 
 // setOverlaps marks agent panes of one repository (worktrees included) that edited the same
-// files, comparing paths relative to each pane's own checkout.
+// files, comparing paths relative to the checkout each file is in.
 func setOverlaps(panes []Pane) {
 	type edits struct {
 		i     int
@@ -233,19 +240,29 @@ func setOverlaps(panes []Pane) {
 	byRepo := map[string][]edits{}
 	for i := range panes {
 		p := &panes[i]
-		if p.Agent == "" || p.Sess == nil || p.Git == nil || p.Git.Common == "" || len(p.Sess.Files) == 0 {
+		if p.Agent == "" || p.Sess == nil {
 			continue
 		}
-		files := map[string]bool{}
-		for _, f := range p.Sess.Files {
-			if !filepath.IsAbs(f) {
-				f = filepath.Join(p.Path, f)
+		mine := map[string]map[string]bool{} // by common dir: one session may edit two worktrees
+		for _, g := range p.Repos {
+			if g.Common == "" {
+				continue
 			}
-			if rel, err := filepath.Rel(p.Git.Root, f); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
-				files[rel] = true
+			if mine[g.Common] == nil {
+				mine[g.Common] = map[string]bool{}
+			}
+			for _, f := range p.Sess.Files {
+				if !filepath.IsAbs(f) {
+					f = filepath.Join(p.Path, f)
+				}
+				if rel, err := filepath.Rel(g.Root, f); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
+					mine[g.Common][rel] = true
+				}
 			}
 		}
-		byRepo[p.Git.Common] = append(byRepo[p.Git.Common], edits{i, files})
+		for common, files := range mine {
+			byRepo[common] = append(byRepo[common], edits{i, files})
+		}
 	}
 	for _, group := range byRepo {
 		for a := range group {

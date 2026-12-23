@@ -546,24 +546,60 @@ func TestSetOverlaps(t *testing.T) {
 	c := newGitCache()
 	now := time.Unix(1_800_000_000, 0)
 	pane := func(target, path string, files ...string) Pane {
-		return Pane{Target: target, Path: path, Agent: "claude", Sess: &Session{Files: files}, Git: settle(c, path, now)}
+		return Pane{Target: target, Path: path, Agent: "claude", Sess: &Session{Files: files}, Git: settle(c, path, now), Repos: c.sessionRepos(path, files, now)}
 	}
 	panes := []Pane{
 		pane("w:1.0", filepath.Join(top, "sub"), "x.go", filepath.Join(top, "a.go"), "/etc/hosts"),
 		pane("w:2.0", wt, "a.go", "sub/x.go", "b.go"),
 		pane("w:3.0", other, "a.go"),
 		pane("w:4.0", top, "c.go"),
+		// Started outside any checkout, working in a worktree below it.
+		pane("w:5.0", tmp, "notes.md", "app-feature/b.go", "lib/README"),
 	}
 	setOverlaps(panes)
 	shared := []string{"a.go", "sub/x.go"}
 	if want := []Overlap{{Target: "w:2.0", Files: shared}}; !reflect.DeepEqual(panes[0].Overlap, want) {
 		t.Errorf("main checkout overlap = %+v, want %+v", panes[0].Overlap, want)
 	}
-	if want := []Overlap{{Target: "w:1.0", Files: shared}}; !reflect.DeepEqual(panes[1].Overlap, want) {
+	if want := []Overlap{{Target: "w:1.0", Files: shared}, {Target: "w:5.0", Files: []string{"b.go"}}}; !reflect.DeepEqual(panes[1].Overlap, want) {
 		t.Errorf("worktree overlap = %+v, want %+v", panes[1].Overlap, want)
+	}
+	if want := []Overlap{{Target: "w:2.0", Files: []string{"b.go"}}}; !reflect.DeepEqual(panes[4].Overlap, want) {
+		t.Errorf("outside pane overlap = %+v, want %+v", panes[4].Overlap, want)
 	}
 	if panes[2].Overlap != nil || panes[3].Overlap != nil {
 		t.Errorf("unrelated panes overlap: %+v / %+v", panes[2].Overlap, panes[3].Overlap)
+	}
+}
+
+// TestSessionRepos: edits resolve to their checkouts, newest edit first, skipping paths
+// outside any repository; the pane path does not need to be in one, and no git runs.
+func TestSessionRepos(t *testing.T) {
+	tmp, git, _ := gitEnv(t)
+	top := filepath.Join(tmp, "app")
+	git(tmp, "init", "-q", "-b", "main", top)
+	git(top, "commit", "-q", "--allow-empty", "-m", "init")
+	wt := filepath.Join(tmp, "wt", "feature")
+	git(top, "worktree", "add", "-q", "-b", "feature", wt)
+
+	c := newGitCache()
+	ran := false
+	c.run = func(string, string, ...string) ([]byte, error) { ran = true; return nil, errors.New("no git") }
+	now := time.Unix(1_800_000_000, 0)
+	files := []string{"wt/feature/a.go", filepath.Join(top, "deleted/dir/x.go"), "/etc/hosts", "notes.md", "wt/feature/b.go"}
+	repos := c.sessionRepos(tmp, files, now)
+	if ran || len(repos) != 2 {
+		t.Fatalf("repos = %d (git ran: %v), want 2 without git", len(repos), ran)
+	}
+	if repos[0].Root != wt || repos[0].Files != 2 || !repos[0].Worktree {
+		t.Errorf("newest = %+v, want the worktree with 2 files", *repos[0])
+	}
+	if repos[1].Root != top || repos[1].Files != 1 || repos[1].Worktree {
+		t.Errorf("second = %+v, want the main checkout with 1 file", *repos[1])
+	}
+	// The common dir must match git's, or worktrees of one repository would not be grouped.
+	if want := settle(newGitCache(), wt, now).Common; repos[0].Common != want || repos[1].Common != want {
+		t.Errorf("common = %q / %q, want %q", repos[0].Common, repos[1].Common, want)
 	}
 }
 

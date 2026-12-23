@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,7 +38,15 @@ type gitCache struct {
 	repo  map[string]*repoEntry // by pane path
 	sess  map[string]*sessEntry // by root + "\x00" + session start
 	pr    map[string]*prEntry   // by root + "\x00" + branch
+	roots map[string]*rootEntry // by directory
 	swept time.Time
+}
+
+// rootEntry is the checkout holding a directory: the nearest ancestor with .git ("" when
+// none) and the git common dir it shares with its worktrees.
+type rootEntry struct {
+	top, common string
+	at          time.Time
 }
 
 type repoEntry struct {
@@ -51,6 +61,10 @@ type repoEntry struct {
 type sessStats struct {
 	base                    string
 	commits, added, deleted int
+}
+
+func (st sessStats) apply(g *GitInfo) {
+	g.SessionBase, g.Commits, g.Added, g.Deleted = st.base, st.commits, st.added, st.deleted
 }
 
 type sessEntry struct {
@@ -70,13 +84,109 @@ type prEntry struct {
 func newGitCache() *gitCache {
 	_, err := exec.LookPath("gh")
 	return &gitCache{
-		run:  runCmd,
-		gh:   err == nil,
-		sem:  make(chan struct{}, gitMaxProcs),
-		repo: map[string]*repoEntry{},
-		sess: map[string]*sessEntry{},
-		pr:   map[string]*prEntry{},
+		run:   runCmd,
+		gh:    err == nil,
+		sem:   make(chan struct{}, gitMaxProcs),
+		repo:  map[string]*repoEntry{},
+		sess:  map[string]*sessEntry{},
+		pr:    map[string]*prEntry{},
+		roots: map[string]*rootEntry{},
 	}
+}
+
+// toplevel finds the checkout holding dir from the files under .git alone: running git for
+// every edited file of every pane on every tick costs far more than the dashboard itself.
+func (c *gitCache) toplevel(dir string, now time.Time) rootEntry {
+	c.mu.Lock()
+	e := c.roots[dir]
+	c.mu.Unlock()
+	if e != nil && now.Sub(e.at) < time.Minute {
+		return *e
+	}
+	e = &rootEntry{at: now}
+	for d := dir; ; {
+		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
+			// Same spelling as git's own --show-toplevel, e.g. /private/tmp for /tmp.
+			if real, err := filepath.EvalSymlinks(d); err == nil {
+				d = real
+			}
+			e.top, e.common = d, gitCommon(d)
+			break
+		}
+		parent := filepath.Dir(d)
+		if parent == d {
+			break
+		}
+		d = parent
+	}
+	c.mu.Lock()
+	c.roots[dir] = e
+	c.mu.Unlock()
+	return *e
+}
+
+// gitCommon is the common dir of the checkout at top: .git itself, or for a linked
+// worktree the main repository's .git named by its commondir file.
+func gitCommon(top string) string {
+	dot := filepath.Join(top, ".git")
+	b, err := os.ReadFile(dot)
+	if err != nil {
+		return dot // a directory
+	}
+	gitdir, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir: ")
+	if !ok {
+		return ""
+	}
+	if !filepath.IsAbs(gitdir) {
+		gitdir = filepath.Join(top, gitdir)
+	}
+	cd, err := os.ReadFile(filepath.Join(gitdir, "commondir"))
+	if err != nil {
+		return filepath.Clean(gitdir) // a submodule: a repository of its own
+	}
+	common := strings.TrimSpace(string(cd))
+	if !filepath.IsAbs(common) {
+		common = filepath.Join(gitdir, common)
+	}
+	if real, err := filepath.EvalSymlinks(common); err == nil {
+		return real
+	}
+	return filepath.Clean(common)
+}
+
+// sessionRepos lists the checkouts holding the session's edited files, newest edit first,
+// with how many of those files each holds; only Root, Common, Worktree and Files are set.
+// Relative paths resolve against the pane path.
+func (c *gitCache) sessionRepos(path string, files []string, now time.Time) []*GitInfo {
+	var repos []*GitInfo
+	for _, f := range slices.Backward(files) {
+		if !filepath.IsAbs(f) {
+			f = filepath.Join(path, f)
+		}
+		r := c.toplevel(filepath.Dir(f), now)
+		if r.top == "" {
+			continue
+		}
+		if i := slices.IndexFunc(repos, func(g *GitInfo) bool { return g.Root == r.top }); i >= 0 {
+			repos[i].Files++
+			continue
+		}
+		repos = append(repos, &GitInfo{Root: r.top, Common: r.common, Worktree: r.common != filepath.Join(r.top, ".git"), Files: 1})
+	}
+	return repos
+}
+
+// repoState reads a repository's state and what the session changed in it, waiting on git.
+func repoState(dir string, since time.Time) (*GitInfo, error) {
+	c := newGitCache()
+	g, _ := c.readRepo(dir)
+	if g == nil {
+		return nil, fmt.Errorf("no git repository at %s", shortPath(dir))
+	}
+	if !since.IsZero() {
+		c.readSess(g.Root, since).apply(g)
+	}
+	return g, nil
 }
 
 func runCmd(dir, name string, args ...string) ([]byte, error) {
@@ -121,8 +231,7 @@ func (c *gitCache) info(path string, since, now time.Time) *GitInfo {
 	}
 	g := *e.info
 	if !since.IsZero() {
-		st := c.sessFor(g.Root, since, now)
-		g.SessionBase, g.Commits, g.Added, g.Deleted = st.base, st.commits, st.added, st.deleted
+		c.sessFor(g.Root, since, now).apply(&g)
 	}
 	if cfg.Git.PR && c.gh && !e.detached && !slices.Contains(defaultBranches, g.Branch) {
 		g.PR = c.prFor(g.Root, g.Branch, now)
@@ -182,6 +291,11 @@ func (c *gitCache) sweep(now time.Time) {
 	for k, e := range c.pr {
 		if !e.busy && now.Sub(e.used) > gitEvictIdle {
 			delete(c.pr, k)
+		}
+	}
+	for k, e := range c.roots {
+		if now.Sub(e.at) > gitEvictIdle {
+			delete(c.roots, k)
 		}
 	}
 }
