@@ -165,23 +165,31 @@ func TestPiTailer(t *testing.T) {
 			Action: "bash · ls beds/ | grep carrot", ActionAt: at("08:01:04"),
 			Pending: []string{"bash"}, PendingAt: at("08:01:04"),
 			Cost: 0.25, LastEvent: at("08:01:04"),
+			Model: "claude-sonnet-4-5", Started: at("08:01:00"), Turns: 1,
+			Usage: Usage{Input: 900, Output: 40}, Context: 900,
 		}},
 		{"failed result", 7, Session{
 			Goal: "count the carrot beds", GoalAt: at("08:01:00"),
 			Action: "bash · ls beds/ | grep carrot", ActionAt: at("08:01:04"),
 			ErrStreak: 1, Cost: 0.25, LastEvent: at("08:01:05"),
+			Model: "claude-sonnet-4-5", Started: at("08:01:00"), Turns: 1,
+			Usage: Usage{Input: 900, Output: 40}, Context: 900,
 		}},
 		{"turn ended", 10, Session{
 			Goal: "count the carrot beds", GoalAt: at("08:01:00"),
 			LastText: "There are 2 carrot beds.", LastTextAt: at("08:01:12"), TurnEnded: true,
 			Action: "read · garden/plan.md", ActionAt: at("08:01:08"),
 			Cost: 0.875, LastEvent: at("08:01:12"),
+			Model: "claude-sonnet-4-5", Started: at("08:01:00"), Turns: 1,
+			Usage: Usage{Input: 2980, Output: 82}, Context: 1100,
 		}},
 		{"extension messages are not prompts", 12, Session{
 			Goal: "count the carrot beds", GoalAt: at("08:01:00"),
 			LastText: "There are 2 carrot beds.", LastTextAt: at("08:01:12"), TurnEnded: true,
 			Action: "read · garden/plan.md", ActionAt: at("08:01:08"),
 			Cost: 0.875, LastEvent: at("08:02:01"),
+			Model: "claude-sonnet-4-5", Started: at("08:01:00"), Turns: 1,
+			Usage: Usage{Input: 2980, Output: 82}, Context: 1100,
 		}},
 		{"second turn", len(lines), Session{
 			Goal: "now water them", GoalAt: at("08:03:00"),
@@ -189,6 +197,8 @@ func TestPiTailer(t *testing.T) {
 			Action: "bash · ./water --bed A", ActionAt: at("08:03:03"),
 			Pending: []string{"bash"}, PendingAt: at("08:03:03"),
 			Cost: 0.9375, LastEvent: at("08:03:03"),
+			Model: "claude-sonnet-4-5", Started: at("08:01:00"), Turns: 2, Waited: 108 * time.Second,
+			Usage: Usage{Input: 4180, Output: 107}, Context: 1200,
 		}},
 	}
 	for _, c := range cases {
@@ -214,6 +224,105 @@ func TestPiTailer(t *testing.T) {
 	if s := tl.snapshot(); s.Cost != 0.25 || s.Action != "" || len(s.Pending) != 0 {
 		t.Fatalf("outside window: cost=%v action=%q pending=%v", s.Cost, s.Action, s.Pending)
 	}
+}
+
+// sessionStats is the part of a Session the details tests compare.
+type sessionStats struct {
+	Model       string
+	Usage       Usage
+	Context     int64
+	Compactions int
+	CompactedAt time.Time
+	Started     time.Time
+	Turns       int
+	Waited      time.Duration
+	Files       []string
+}
+
+func statsOf(s *Session) sessionStats {
+	return sessionStats{s.Model, s.Usage, s.Context, s.Compactions, s.CompactedAt, s.Started, s.Turns, s.Waited, s.Files}
+}
+
+// checkDetails tails the first n lines of a fixture per case, then feeds the whole fixture as
+// if it all lay before the decode window: the totals must not depend on the window.
+func checkDetails(t *testing.T, a Adapter, fixture string, cases []detailCase) {
+	t.Helper()
+	data, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.SplitAfter(string(data), "\n")
+	lines = lines[:len(lines)-1] // empty after the final newline
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "s.jsonl")
+			if err := os.WriteFile(path, []byte(strings.Join(lines[:c.lines], "")), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			tl := a.NewTailer(path)
+			if err := tl.update(); err != nil {
+				t.Fatal(err)
+			}
+			if got := statsOf(tl.snapshot()); !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("got  %+v\nwant %+v", got, c.want)
+			}
+		})
+	}
+	tl := a.NewTailer("unused").(*piTailer)
+	for _, l := range lines {
+		tl.handle([]byte(strings.TrimSpace(l)), false)
+	}
+	last := cases[len(cases)-1]
+	if last.lines != len(lines) {
+		t.Fatalf("last case covers %d of %d lines", last.lines, len(lines))
+	}
+	if got := statsOf(tl.snapshot()); !reflect.DeepEqual(got, last.want) {
+		t.Fatalf("before window:\ngot  %+v\nwant %+v", got, last.want)
+	}
+}
+
+type detailCase struct {
+	name  string
+	lines int
+	want  sessionStats
+}
+
+func TestPiSessionDetails(t *testing.T) {
+	at := func(hms string) time.Time {
+		ts, err := time.Parse(time.RFC3339, "2026-12-22T"+hms+"Z")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ts
+	}
+	checkDetails(t, piAdapter{}, "testdata/pi/details.jsonl", []detailCase{
+		{"no prompt yet", 2, sessionStats{Model: "claude-sonnet-4-5", Started: at("10:00:00")}},
+		{"first turn", 9, sessionStats{
+			Model:   "claude-sonnet-4-5",
+			Usage:   Usage{Input: 6, Output: 220, CacheRead: 8300, CacheWrite: 4450},
+			Context: 4451, Started: at("10:01:00"), Turns: 1,
+			Files: []string{"garden/tomatoes.md", "garden/plan.md"},
+		}},
+		{"shell command and compaction", 11, sessionStats{
+			Model:       "claude-sonnet-4-5",
+			Usage:       Usage{Input: 6, Output: 220, CacheRead: 8300, CacheWrite: 4450},
+			Compactions: 1, CompactedAt: at("10:05:00"), Started: at("10:01:00"), Turns: 1,
+			Files: []string{"garden/tomatoes.md", "garden/plan.md"},
+		}},
+		{"model switch", 12, sessionStats{
+			Model:       "gpt-5",
+			Usage:       Usage{Input: 6, Output: 220, CacheRead: 8300, CacheWrite: 4450},
+			Compactions: 1, CompactedAt: at("10:05:00"), Started: at("10:01:00"), Turns: 1,
+			Files: []string{"garden/tomatoes.md", "garden/plan.md"},
+		}},
+		{"second turn", 17, sessionStats{
+			Model:   "gpt-5",
+			Usage:   Usage{Input: 956, Output: 560, CacheRead: 11600, CacheWrite: 4450},
+			Context: 2150, Compactions: 1, CompactedAt: at("10:05:00"), Started: at("10:01:00"),
+			Turns: 2, Waited: 4*time.Minute + 45*time.Second,
+			Files: []string{"garden/plan.md", "garden/tomatoes.md", "garden/peppers.md"},
+		}},
+	})
 }
 
 func TestPiScreen(t *testing.T) {

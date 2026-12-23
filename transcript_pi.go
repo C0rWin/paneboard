@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -22,6 +23,7 @@ type piTailer struct {
 	lf      lineFile
 	pending map[string]pendingCall
 	s       Session
+	first   time.Time // Started until the first prompt
 }
 
 func newPiTailer(path string) *piTailer {
@@ -33,11 +35,14 @@ func (t *piTailer) update() error {
 }
 
 var (
-	pfxUsage     = []byte(`{"type":"model_usage"`)
-	pfxMessage   = []byte(`{"type":"message"`)
-	keyTodo      = []byte(`"toolName":"todo"`)
-	keyAssistant = []byte(`"role":"assistant"`)
-	keyTS        = []byte(`"timestamp":"`)
+	pfxUsage      = []byte(`{"type":"model_usage"`)
+	pfxMessage    = []byte(`{"type":"message"`)
+	pfxModel      = []byte(`{"type":"model_change"`)
+	pfxCompaction = []byte(`{"type":"compaction"`)
+	keyTodo       = []byte(`"toolName":"todo"`)
+	keyAssistant  = []byte(`"role":"assistant"`)
+	keyUser       = []byte(`"role":"user"`)
+	keyTS         = []byte(`"timestamp":"`)
 )
 
 func lineTime(line []byte) time.Time {
@@ -54,10 +59,20 @@ func lineTime(line []byte) time.Time {
 	return ts
 }
 
+// msgUsage is pi-ai's normalized usage: input excludes cached tokens for every provider.
 type msgUsage struct {
-	Cost struct {
+	Input      int64 `json:"input"`
+	Output     int64 `json:"output"`
+	CacheRead  int64 `json:"cacheRead"`
+	CacheWrite int64 `json:"cacheWrite"`
+	Reasoning  int64 `json:"reasoningTokens"` // omp only, part of output
+	Cost       struct {
 		Total float64 `json:"total"`
 	} `json:"cost"`
+}
+
+func (u msgUsage) tokens() Usage {
+	return Usage{Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, Reasoning: u.Reasoning}
 }
 
 type part struct {
@@ -72,6 +87,7 @@ type part struct {
 type msgLine struct {
 	Message struct {
 		Role        string          `json:"role"`
+		Model       string          `json:"model"`
 		Content     json.RawMessage `json:"content"`
 		StopReason  string          `json:"stopReason"`
 		ToolCallID  string          `json:"toolCallId"`
@@ -87,8 +103,12 @@ func (t *piTailer) handle(line []byte, inWindow bool) {
 	ts := lineTime(line)
 	if !ts.IsZero() {
 		t.s.LastEvent = ts
+		if t.first.IsZero() {
+			t.first = ts
+		}
 	}
 	// Cost is assistant message usage plus omp's model_usage lines (its background calls).
+	// Tokens and context count only the conversation's own responses.
 	switch {
 	case bytes.HasPrefix(line, pfxUsage):
 		var u struct {
@@ -97,29 +117,41 @@ func (t *piTailer) handle(line []byte, inWindow bool) {
 		if json.Unmarshal(line, &u) == nil {
 			t.s.Cost += u.Usage.Cost.Total
 		}
+	case bytes.HasPrefix(line, pfxModel):
+		// pi writes provider and modelId; omp writes "provider/model".
+		var c struct {
+			ModelID string `json:"modelId"`
+			Model   string `json:"model"`
+		}
+		if json.Unmarshal(line, &c) != nil {
+			return
+		}
+		if c.ModelID != "" {
+			t.s.Model = c.ModelID
+		} else if _, m, ok := strings.Cut(c.Model, "/"); ok {
+			t.s.Model = m
+		} else if c.Model != "" {
+			t.s.Model = c.Model
+		}
+	case bytes.HasPrefix(line, pfxCompaction):
+		t.s.compacted(ts)
 	case bytes.HasPrefix(line, pfxMessage):
-		if !inWindow && !bytes.Contains(line, keyTodo) {
-			if bytes.Contains(line, keyAssistant) {
-				var u struct {
-					Message struct {
-						Usage msgUsage `json:"usage"`
-					} `json:"message"`
-				}
-				if json.Unmarshal(line, &u) == nil {
-					t.s.Cost += u.Message.Usage.Cost.Total
-				}
-			}
+		// Before the window only prompts and responses are read, for turns, tokens and files.
+		full := inWindow || bytes.Contains(line, keyTodo)
+		if !full && !bytes.Contains(line, keyAssistant) && !bytes.Contains(line, keyUser) {
 			return
 		}
 		var m msgLine
 		if json.Unmarshal(line, &m) != nil {
 			return
 		}
-		t.message(&m, ts)
+		t.message(&m, ts, full)
 	}
 }
 
-func (t *piTailer) message(m *msgLine, ts time.Time) {
+// message applies one transcript message; without full it leaves out tool calls in flight and
+// tool results, which the part of the file before the decode window cannot pair up.
+func (t *piTailer) message(m *msgLine, ts time.Time, full bool) {
 	msg := &m.Message
 	switch msg.Role {
 	case "user":
@@ -127,11 +159,13 @@ func (t *piTailer) message(m *msgLine, ts time.Time) {
 			return
 		}
 		if text := contentText(msg.Content); text != "" {
+			t.s.prompt(ts)
 			t.s.Goal, t.s.GoalAt = text, ts
 			t.s.TurnEnded, t.s.ErrStreak = false, 0
 		}
 	case "assistant":
 		t.s.Cost += msg.Usage.Cost.Total
+		t.s.addUsage(msg.Usage.tokens(), msg.Model)
 		var parts []part
 		_ = json.Unmarshal(msg.Content, &parts)
 		for _, p := range parts {
@@ -141,11 +175,7 @@ func (t *piTailer) message(m *msgLine, ts time.Time) {
 					t.s.LastText, t.s.LastTextAt = s, ts
 				}
 			case "toolCall":
-				t.pending[p.ID] = pendingCall{p.Name, ts}
-				t.s.Action, t.s.ActionAt = p.Name, ts
-				if desc := callIntent(p); desc != "" {
-					t.s.Action += " · " + desc
-				}
+				t.call(p, ts, full)
 			}
 		}
 		t.s.TurnEnded = msg.StopReason != "toolUse"
@@ -153,6 +183,9 @@ func (t *piTailer) message(m *msgLine, ts time.Time) {
 			clear(t.pending)
 		}
 	case "toolResult":
+		if !full {
+			return
+		}
 		delete(t.pending, msg.ToolCallID)
 		if msg.IsError {
 			t.s.ErrStreak++
@@ -176,6 +209,79 @@ func (t *piTailer) message(m *msgLine, ts time.Time) {
 			t.s.Jobs, t.s.JobsAt = d.Jobs, ts
 		}
 	}
+}
+
+func (t *piTailer) call(p part, ts time.Time, full bool) {
+	t.editedBy(p)
+	if !full {
+		return
+	}
+	t.pending[p.ID] = pendingCall{p.Name, ts}
+	t.s.Action, t.s.ActionAt = p.Name, ts
+	if desc := callIntent(p); desc != "" {
+		t.s.Action += " · " + desc
+	}
+}
+
+// editedBy records the files an edit or write call names: pi and omp's write take a path, omp's
+// edit takes an input with one header per file.
+func (t *piTailer) editedBy(p part) {
+	if p.Name != "edit" && p.Name != "write" {
+		return
+	}
+	var a struct {
+		Path  string `json:"path"`
+		Input string `json:"input"`
+	}
+	if json.Unmarshal(p.Arguments, &a) != nil {
+		return
+	}
+	if a.Path != "" {
+		t.edited(a.Path)
+		return
+	}
+	for line := range strings.Lines(a.Input) {
+		if path := editHeader(strings.TrimRight(line, "\r\n")); path != "" {
+			t.edited(path)
+		}
+	}
+}
+
+// edited skips omp's internal URLs (local://…), which are session artifacts, not files.
+func (t *piTailer) edited(path string) {
+	if !strings.Contains(path, "://") {
+		t.s.edited(path)
+	}
+}
+
+var patchHeaders = []string{"*** Update File: ", "*** Add File: ", "*** Delete File: ", "*** Move to: "}
+
+// editHeader returns the file an omp edit input line opens: "@@:open path", a hashline
+// "[path#1A2B]" section, or an apply_patch "*** Update File: path".
+func editHeader(l string) string {
+	if p, ok := strings.CutPrefix(l, "@@:open "); ok {
+		return strings.TrimSpace(p)
+	}
+	for _, h := range patchHeaders {
+		if p, ok := strings.CutPrefix(l, h); ok {
+			return strings.TrimSpace(p)
+		}
+	}
+	if len(l) > 3 && l[0] == '[' && l[len(l)-1] == ']' {
+		if i := strings.LastIndexByte(l, '#'); i > 1 && isHex(l[i+1:len(l)-1]) {
+			return l[1:i]
+		}
+	}
+	return ""
+}
+
+func isHex(s string) bool {
+	for _, c := range s {
+		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F') {
+			return false
+		}
+	}
+	return s != ""
 }
 
 // callIntent describes a tool call: omp's intent, else the call's main argument, which is
@@ -219,6 +325,10 @@ func contentText(raw json.RawMessage) string {
 // snapshot returns a copy safe to publish, with pending calls ordered by start time.
 func (t *piTailer) snapshot() *Session {
 	s := t.s
+	if s.Started.IsZero() {
+		s.Started = t.first
+	}
+	s.Files = slices.Clone(s.Files)
 	calls := make([]pendingCall, 0, len(t.pending))
 	for _, c := range t.pending {
 		calls = append(calls, c)
