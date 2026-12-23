@@ -2,12 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/klauspost/compress/zstd"
 )
 
 // Codex CLI. The npm wrapper (`node …/bin/codex`) execs or spawns the native binary; newer
@@ -73,7 +75,7 @@ func codexHome() string {
 }
 
 // Transcript prefers a rollout the process holds open (in-process sessions). With the
-// app-server daemon nothing is open here, so it picks the newest live rollout for this cwd.
+// app-server daemon nothing is open here, so it searches the live rollouts for this cwd.
 func (codexAdapter) Transcript(open []string, cwd string, started time.Time) string {
 	root := codexHome() + "sessions/"
 	var own []string
@@ -83,47 +85,78 @@ func (codexAdapter) Transcript(open []string, cwd string, started time.Time) str
 		}
 	}
 	if len(own) > 0 {
-		return pickCodexRollout(own, "", time.Time{})
+		return pickCodexRollout(own, "", started)
 	}
-	// Finished sessions get compressed to .jsonl.zst; only live ones stay plain .jsonl.
 	files, _ := filepath.Glob(root + "*/*/*/rollout-*.jsonl")
-	return pickCodexRollout(files, cwd, started)
+	zst, _ := filepath.Glob(root + "*/*/*/rollout-*.jsonl.zst")
+	return pickCodexRollout(append(files, zst...), cwd, started)
 }
 
 func isCodexRollout(f string) bool {
-	return strings.HasPrefix(filepath.Base(f), "rollout-") && strings.HasSuffix(f, ".jsonl")
+	return strings.HasPrefix(filepath.Base(f), "rollout-") && (strings.HasSuffix(f, ".jsonl") || strings.HasSuffix(f, ".jsonl.zst"))
 }
 
-// pickCodexRollout returns the newest top-level rollout written since `since`, interactive
-// sessions before `codex exec` ones; cwd, if set, must match the session's.
-func pickCodexRollout(files []string, cwd string, since time.Time) string {
+// pickCodexRollout chooses among top-level rollouts (interactive before `codex exec`) the
+// session created first after the process started: two panes in one cwd each get their own.
+// Failing that, a resumed session: the newest one written since the start. cwd, if set, must
+// match the session's.
+func pickCodexRollout(files []string, cwd string, started time.Time) string {
 	if cwd != "" {
 		cwd = codexRealPath(cwd)
 	}
-	var best string
-	var bestRank int
-	var bestTime time.Time
+	plain := map[string]bool{}
 	for _, f := range files {
+		if strings.HasSuffix(f, ".jsonl") {
+			plain[f] = true
+		}
+	}
+	type cand struct {
+		path         string
+		rank         int // 4/3 interactive fresh/resumed, 2/1 exec
+		created, mod time.Time
+	}
+	var best cand
+	for _, f := range files {
+		zst := strings.HasSuffix(f, ".zst")
+		if zst && plain[strings.TrimSuffix(f, ".zst")] {
+			continue
+		}
 		st, err := os.Stat(f)
-		if err != nil || st.IsDir() || st.ModTime().Before(since) {
+		if err != nil || st.IsDir() || st.ModTime().Before(started) {
 			continue
 		}
 		m, ok := readCodexMeta(f)
-		if !ok || m.subagent() || m.Payload.Originator == "Codex Desktop" {
+		if !ok || m.spawn() != nil || m.Payload.Originator == "Codex Desktop" {
 			continue
 		}
 		if cwd != "" && codexRealPath(m.Payload.Cwd) != cwd {
 			continue
 		}
-		rank := 2
+		c := cand{path: f, created: m.created(f), mod: st.ModTime(), rank: 3}
 		if m.Payload.Originator == "codex_exec" {
-			rank = 1
+			c.rank = 1
 		}
-		if rank > bestRank || rank == bestRank && st.ModTime().After(bestTime) {
-			best, bestRank, bestTime = f, rank, st.ModTime()
+		if !c.created.Before(started) {
+			c.rank++
+		} else if zst {
+			// Compression rewrites old sessions; only a live (plain) file can be a resumed one.
+			continue
 		}
+		switch {
+		case c.rank != best.rank:
+			if c.rank < best.rank {
+				continue
+			}
+		case c.rank%2 == 0: // fresh: closest to the start
+			if !c.created.Before(best.created) {
+				continue
+			}
+		case !c.mod.After(best.mod):
+			continue
+		}
+		best = c
 	}
-	return best
+	return best.path
 }
 
 func codexRealPath(p string) string {
@@ -136,15 +169,49 @@ func codexRealPath(p string) string {
 type codexMeta struct {
 	Type    string `json:"type"`
 	Payload struct {
+		ID         string          `json:"id"`
+		Timestamp  time.Time       `json:"timestamp"`
 		Cwd        string          `json:"cwd"`
 		Originator string          `json:"originator"`
 		Source     json.RawMessage `json:"source"`
 	} `json:"payload"`
 }
 
-// subagent marks rollouts of agents a session spawned: source is {"subagent": …}.
-func (m *codexMeta) subagent() bool {
-	return len(m.Payload.Source) > 0 && m.Payload.Source[0] == '{' && strings.Contains(string(m.Payload.Source), `"subagent"`)
+type codexSpawn struct {
+	ParentThreadID string `json:"parent_thread_id"`
+	AgentPath      string `json:"agent_path"`
+	AgentNickname  string `json:"agent_nickname"`
+}
+
+// spawn is set for agents a session spawned: source is {"subagent":{"thread_spawn":…}}.
+func (m *codexMeta) spawn() *codexSpawn {
+	if len(m.Payload.Source) == 0 || m.Payload.Source[0] != '{' {
+		return nil
+	}
+	var s struct {
+		Subagent *struct {
+			ThreadSpawn codexSpawn `json:"thread_spawn"`
+		} `json:"subagent"`
+	}
+	if json.Unmarshal(m.Payload.Source, &s) != nil || s.Subagent == nil {
+		return nil
+	}
+	return &s.Subagent.ThreadSpawn
+}
+
+// created is when the session began, from session_meta or else the file name
+// (rollout-2026-12-23T14-22-36-<id>, local time).
+func (m *codexMeta) created(path string) time.Time {
+	if !m.Payload.Timestamp.IsZero() {
+		return m.Payload.Timestamp
+	}
+	name := strings.TrimPrefix(filepath.Base(path), "rollout-")
+	if len(name) >= 19 {
+		if t, err := time.ParseInLocation("2006-01-02T15-04-05", name[:19], time.Local); err == nil {
+			return t
+		}
+	}
+	return time.Time{}
 }
 
 // readCodexMeta decodes the session_meta record that opens every rollout.
@@ -155,7 +222,16 @@ func readCodexMeta(path string) (codexMeta, bool) {
 		return m, false
 	}
 	defer f.Close()
-	if json.NewDecoder(f).Decode(&m) != nil || m.Type != "session_meta" {
+	var r io.Reader = f
+	if strings.HasSuffix(path, ".zst") {
+		zr, err := zstd.NewReader(f, zstd.WithDecoderConcurrency(1))
+		if err != nil {
+			return m, false
+		}
+		defer zr.Close()
+		r = zr
+	}
+	if json.NewDecoder(r).Decode(&m) != nil || m.Type != "session_meta" {
 		return m, false
 	}
 	return m, true

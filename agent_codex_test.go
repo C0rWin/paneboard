@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 func TestCodexMatches(t *testing.T) {
@@ -80,17 +82,39 @@ func TestCodexParseTitle(t *testing.T) {
 	}
 }
 
-func writeCodexRollout(t *testing.T, path, cwd, originator, source string, mtime time.Time) {
+type codexRollout struct {
+	path, cwd, originator, source string
+	created, mod                  time.Time // zero created: no timestamp in session_meta
+}
+
+func codexZstdBytes(t *testing.T, data []byte) []byte {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	enc, err := zstd.NewWriter(nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	meta := `{"timestamp":"2026-12-23T09:00:00.000Z","type":"session_meta","payload":{"id":"x","cwd":"` + cwd +
-		`","originator":"` + originator + `","source":` + source + `}}` + "\n"
-	if err := os.WriteFile(path, []byte(meta), 0o644); err != nil {
+	defer enc.Close()
+	return enc.EncodeAll(data, nil)
+}
+
+func writeCodexRollout(t *testing.T, r codexRollout) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(r.path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chtimes(path, mtime, mtime); err != nil {
+	ts := ""
+	if !r.created.IsZero() {
+		ts = `"timestamp":"` + r.created.UTC().Format(time.RFC3339Nano) + `",`
+	}
+	data := []byte(`{"timestamp":"2026-12-23T09:00:00.000Z","type":"session_meta","payload":{"id":"x",` + ts + `"cwd":"` + r.cwd +
+		`","originator":"` + r.originator + `","source":` + r.source + `}}` + "\n")
+	if strings.HasSuffix(r.path, ".zst") {
+		data = codexZstdBytes(t, data)
+	}
+	if err := os.WriteFile(r.path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(r.path, r.mod, r.mod); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -99,53 +123,68 @@ func TestCodexTranscript(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("CODEX_HOME", "")
-	proj := filepath.Join(home, "widget")
-	other := filepath.Join(home, "other")
-	for _, d := range []string{proj, other} {
-		if err := os.Mkdir(d, 0o755); err != nil {
+	dir := func(name string) string {
+		d := filepath.Join(home, name)
+		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
+		return d
 	}
-	started := time.Date(2026, 12, 23, 9, 0, 0, 0, time.Local)
-	at := func(m int) time.Time { return started.Add(time.Duration(m) * time.Minute) }
-	day := filepath.Join(home, ".codex/sessions/2026/12/23")
-	old := filepath.Join(home, ".codex/sessions/2026/12/20")
-	f := func(dir, name string) string { return filepath.Join(dir, "rollout-"+name+".jsonl") }
-
-	tui := f(day, "tui")
-	writeCodexRollout(t, tui, proj, "codex-tui", `"vscode"`, at(5))
-	resumed := f(old, "resumed") // a resumed session keeps appending to its old day's file
-	writeCodexRollout(t, resumed, other, "codex-tui", `"cli"`, at(7))
-	writeCodexRollout(t, f(day, "sub"), proj, "codex-tui", `{"subagent":{"thread_spawn":{"depth":1}}}`, at(9))
-	writeCodexRollout(t, f(day, "exec"), proj, "codex_exec", `"exec"`, at(9))
-	writeCodexRollout(t, f(day, "desktop"), proj, "Codex Desktop", `"vscode"`, at(9))
-	writeCodexRollout(t, f(day, "before"), proj, "codex-tui", `"cli"`, at(-5))
-	if err := os.WriteFile(filepath.Join(day, "rollout-done.jsonl.zst"), []byte("zstd"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	execOnly := filepath.Join(home, "execonly")
-	writeCodexRollout(t, f(day, "exec2"), execOnly, "codex_exec", `"exec"`, at(3))
-
-	a := codexAdapter{}
-	cases := []struct {
-		name string
-		open []string
-		cwd  string
-		want string
-	}{
-		{"interactive beats newer exec, subagent and desktop", nil, proj, tui},
-		{"cwd through a symlink", nil, filepath.Join(home, "link"), tui},
-		{"resumed file in an older day dir", nil, other, resumed},
-		{"exec session when nothing else", nil, execOnly, f(day, "exec2")},
-		{"unknown cwd", nil, filepath.Join(home, "nowhere"), ""},
-		{"open rollout wins, subagent skipped", []string{f(day, "sub"), resumed, "/tmp/x.log"}, proj, resumed},
-	}
+	proj, other, zipped, both, execOnly, named := dir("widget"), dir("other"), dir("zipped"), dir("both"), dir("execonly"), dir("named")
 	if err := os.Symlink(proj, filepath.Join(home, "link")); err != nil {
 		t.Fatal(err)
 	}
+	t0 := time.Date(2026, 12, 23, 9, 0, 0, 0, time.Local)
+	at := func(sec int) time.Time { return t0.Add(time.Duration(sec) * time.Second) }
+	day := filepath.Join(home, ".codex/sessions/2026/12/23")
+	old := filepath.Join(home, ".codex/sessions/2026/12/20")
+	f := func(dir, name string) string { return filepath.Join(dir, "rollout-"+name+".jsonl") }
+	const tui, cli, sub = `"vscode"`, `"cli"`, `{"subagent":{"thread_spawn":{"parent_thread_id":"x","depth":1}}}`
+
+	paneA, paneB := f(day, "a"), f(day, "b")
+	resumed := f(old, "resumed") // a resumed session keeps appending to its old day's file
+	for _, r := range []codexRollout{
+		// Two panes in one cwd, started at t0 and t0+30s; B's file is the newest written.
+		{paneA, proj, "codex-tui", tui, at(5), at(120)},
+		{paneB, proj, "codex-tui", tui, at(35), at(180)},
+		{f(day, "sub"), proj, "codex-tui", sub, at(6), at(240)},
+		{f(day, "exec"), proj, "codex_exec", `"exec"`, at(1), at(240)},
+		{f(day, "desktop"), proj, "Codex Desktop", tui, at(2), at(240)},
+		{f(day, "before"), proj, "codex-tui", cli, at(-3600), at(-300)},
+		{resumed, other, "codex-tui", cli, at(-7200), at(70)},
+		{f(old, "compressed") + ".zst", other, "codex-tui", cli, at(-10800), at(80)},
+		{f(day, "zipped") + ".zst", zipped, "codex-tui", cli, at(10), at(300)},
+		{f(day, "both"), both, "codex-tui", cli, at(10), at(200)},
+		{f(day, "both") + ".zst", both, "codex-tui", cli, at(10), at(300)},
+		{f(day, "exec2"), execOnly, "codex_exec", `"exec"`, at(3), at(60)},
+		{f(day, "2026-12-23T09-00-40-n2"), named, "codex-tui", cli, time.Time{}, at(90)},
+		{f(day, "2026-12-23T09-00-20-n1"), named, "codex-tui", cli, time.Time{}, at(100)},
+	} {
+		writeCodexRollout(t, r)
+	}
+
+	a := codexAdapter{}
+	cases := []struct {
+		name    string
+		open    []string
+		cwd     string
+		started time.Time
+		want    string
+	}{
+		{"first of two panes in one cwd", nil, proj, at(0), paneA},
+		{"second pane 30s later", nil, proj, at(30), paneB},
+		{"cwd through a symlink", nil, filepath.Join(home, "link"), at(30), paneB},
+		{"resumed session, not a freshly compressed old one", nil, other, at(60), resumed},
+		{"compressed session when it is the only file", nil, zipped, at(0), f(day, "zipped") + ".zst"},
+		{"plain file over its compressed twin", nil, both, at(0), f(day, "both")},
+		{"exec session when nothing else", nil, execOnly, at(0), f(day, "exec2")},
+		{"file name time without a meta timestamp", nil, named, at(30), f(day, "2026-12-23T09-00-40-n2")},
+		{"unknown cwd", nil, filepath.Join(home, "nowhere"), at(0), ""},
+		{"open rollout wins, subagent skipped", []string{f(day, "sub"), resumed, "/tmp/x.log"}, proj, at(0), resumed},
+	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := a.Transcript(c.open, c.cwd, started); got != c.want {
+			if got := a.Transcript(c.open, c.cwd, c.started); got != c.want {
 				t.Fatalf("got %q, want %q", got, c.want)
 			}
 		})
@@ -154,9 +193,9 @@ func TestCodexTranscript(t *testing.T) {
 	t.Run("CODEX_HOME", func(t *testing.T) {
 		ch := filepath.Join(home, "alt")
 		alt := f(filepath.Join(ch, "sessions/2026/12/23"), "alt")
-		writeCodexRollout(t, alt, proj, "codex-tui", `"cli"`, at(1))
+		writeCodexRollout(t, codexRollout{alt, proj, "codex-tui", cli, at(1), at(60)})
 		t.Setenv("CODEX_HOME", ch)
-		if got := a.Transcript(nil, proj, started); got != alt {
+		if got := a.Transcript(nil, proj, at(0)); got != alt {
 			t.Fatalf("got %q, want %q", got, alt)
 		}
 	})
@@ -218,6 +257,7 @@ func TestCodexTailer(t *testing.T) {
 		errStreak int
 		phases    []Phase
 		lastEvent time.Time
+		tokens    int64
 	}
 	const goal = "Rename the config loader and keep tests green"
 	expect := map[int]want{
@@ -233,14 +273,17 @@ func TestCodexTailer(t *testing.T) {
 		16: {goal: goal, goalAt: ts(1, 500), lastText: "I'll plan this, then rename.", action: "exec · go test ./...",
 			pending: []string{"exec"}, errStreak: 2, phases: plan("completed", "in_progress"), lastEvent: ts(12, 0)},
 		21: {goal: goal, goalAt: ts(1, 500), lastText: "Renamed and tested.\n\nDONE: loader renamed", ended: true,
-			action: "exec · go test ./...", phases: plan("completed", "in_progress"), lastEvent: ts(16, 300)},
+			action: "exec · go test ./...", phases: plan("completed", "in_progress"), lastEvent: ts(16, 300), tokens: 340},
+		// A rate-limit-only token_count keeps the last total.
+		22: {goal: goal, goalAt: ts(1, 500), lastText: "Renamed and tested.\n\nDONE: loader renamed", ended: true,
+			action: "exec · go test ./...", phases: plan("completed", "in_progress"), lastEvent: ts(17, 0), tokens: 340},
 	}
-	codexReplay(t, "rollout.jsonl", []int{5, 7, 9, 12, 15, 16, 21}, func(stop int, s *Session) {
+	codexReplay(t, "rollout.jsonl", []int{5, 7, 9, 12, 15, 16, 21, 22}, func(stop int, s *Session) {
 		w := expect[stop]
-		got := want{s.Goal, s.GoalAt, s.LastText, s.TurnEnded, s.Action, s.Pending, s.ErrStreak, s.Phases, s.LastEvent}
+		got := want{s.Goal, s.GoalAt, s.LastText, s.TurnEnded, s.Action, s.Pending, s.ErrStreak, s.Phases, s.LastEvent, s.Tokens}
 		if got.goal != w.goal || !got.goalAt.Equal(w.goalAt) || got.lastText != w.lastText || got.ended != w.ended ||
 			got.action != w.action || !slices.Equal(got.pending, w.pending) || got.errStreak != w.errStreak ||
-			!codexPhasesEqual(got.phases, w.phases) || !got.lastEvent.Equal(w.lastEvent) {
+			!codexPhasesEqual(got.phases, w.phases) || !got.lastEvent.Equal(w.lastEvent) || got.tokens != w.tokens {
 			t.Errorf("after %d lines:\n got  %+v\n want %+v", stop, got, w)
 		}
 	})
@@ -251,7 +294,7 @@ func codexPhasesEqual(a, b []Phase) bool {
 }
 
 func TestCodexTailerLegacy(t *testing.T) {
-	codexReplay(t, "legacy.jsonl", []int{5, 6, 7}, func(stop int, s *Session) {
+	codexReplay(t, "legacy.jsonl", []int{5, 6, 7, 9}, func(stop int, s *Session) {
 		switch stop {
 		case 5:
 			if s.Goal != "List the repo files" || s.ErrStreak != 1 || s.Action != "shell · ls -la" || len(s.Pending) != 0 {
@@ -265,8 +308,131 @@ func TestCodexTailerLegacy(t *testing.T) {
 			if len(s.Pending) != 0 || !s.TurnEnded {
 				t.Errorf("aborted turn: pending=%v ended=%v", s.Pending, s.TurnEnded)
 			}
+		case 9:
+			if s.Tokens != 250 { // the latest cumulative counter, not a sum
+				t.Errorf("tokens = %d, want 250", s.Tokens)
+			}
 		}
 	})
+}
+
+// A compressed rollout is a finished session: read once, same result as the plain file.
+func TestCodexTailerZst(t *testing.T) {
+	data, err := os.ReadFile("testdata/codex/rollout.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	plain, zst := filepath.Join(dir, "r.jsonl"), filepath.Join(dir, "r.jsonl.zst")
+	if err := os.WriteFile(plain, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(zst, codexZstdBytes(t, data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want, got := newCodexTailer(plain), newCodexTailer(zst)
+	for _, tl := range []*codexTailer{want, got} {
+		if err := tl.update(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w, g := want.snapshot(), got.snapshot()
+	w.File = zst
+	if g.Goal != w.Goal || g.LastText != w.LastText || g.TurnEnded != w.TurnEnded || g.Action != w.Action ||
+		g.Tokens != w.Tokens || g.Tokens != 340 || !codexPhasesEqual(g.Phases, w.Phases) || !g.LastEvent.Equal(w.LastEvent) {
+		t.Fatalf("zst session differs:\n got  %+v\n want %+v", g, w)
+	}
+	// Corrupting the file must not matter: it is never read again.
+	if err := os.WriteFile(zst, []byte("garbage"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := got.update(); err != nil || got.snapshot().Goal != w.Goal {
+		t.Fatalf("second read: err=%v goal=%q", err, got.snapshot().Goal)
+	}
+}
+
+func TestCodexJobs(t *testing.T) {
+	day := filepath.Join(t.TempDir(), "sessions/2026/12/23")
+	if err := os.MkdirAll(day, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mod := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	put := func(fixture, name string, compress bool) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join("testdata/codex", fixture))
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(day, "rollout-2026-12-23T11-00-00-"+name+".jsonl")
+		if compress {
+			path += ".zst"
+			data = codexZstdBytes(t, data)
+		}
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, mod, mod); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	parent := put("jobs.jsonl", "parent", false)
+	running := put("sub-running.jsonl", "running", false)
+	put("sub-done.jsonl", "done", true)
+	put("sub-other.jsonl", "other", false)
+
+	tl := newCodexTailer(parent)
+	if err := tl.update(); err != nil {
+		t.Fatal(err)
+	}
+	s := tl.snapshot()
+	want := []Job{
+		{ID: "01a2a300-0000-7000-8000-00000000cccc", Type: "subagent", Status: "completed", Label: "lint_fix (Turing)", Stage: "Fixed 3 lint warnings."},
+		{ID: "01a2a300-0000-7000-8000-00000000bbbb", Type: "subagent", Status: "running", Label: "docs_review (Ada)", Stage: "exec · rg TODO docs"},
+		{ID: "cell 7", Type: "exec", Status: "running", Label: "exec cell 7", Stage: "npm run build"},
+		{ID: "cell 8", Type: "exec", Status: "completed", Label: "exec cell 8", Stage: "sleep 40"},
+	}
+	if !slices.Equal(s.Jobs, want) {
+		t.Fatalf("jobs:\n got  %+v\n want %+v", s.Jobs, want)
+	}
+	if wantAt := time.Date(2026, 12, 23, 9, 1, 21, 0, time.UTC); !s.JobsAt.Equal(wantAt) {
+		t.Fatalf("jobs at = %v, want %v", s.JobsAt, wantAt)
+	}
+
+	// The running sub-agent finishes; a new one appears and is found on the next scan.
+	f, err := os.OpenFile(running, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteString(`{"timestamp":"2026-12-23T09:02:00.000Z","ordinal":4,"type":"event_msg","payload":{"type":"task_complete","turn_id":"s1"}}` + "\n")
+	f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	late := strings.NewReplacer("cccc", "eeee", "lint_fix", "late_check", `"timestamp":"2026-12-23T09:00:10.000Z","cwd"`, `"timestamp":"2026-12-23T09:00:50.000Z","cwd"`).Replace(codexFixture(t, "sub-done.jsonl"))
+	if err := os.WriteFile(filepath.Join(day, "rollout-2026-12-23T11-05-00-late.jsonl"), []byte(late), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tl.scanAt = time.Time{}
+	if err := tl.update(); err != nil {
+		t.Fatal(err)
+	}
+	s = tl.snapshot()
+	if len(s.Jobs) != 5 || s.Jobs[1].Status != "completed" || s.Jobs[2].Label != "late_check (Turing)" {
+		t.Fatalf("after update: %+v", s.Jobs)
+	}
+	if wantAt := time.Date(2026, 12, 23, 9, 2, 0, 0, time.UTC); !s.JobsAt.Equal(wantAt) {
+		t.Fatalf("jobs at = %v, want %v", s.JobsAt, wantAt)
+	}
+}
+
+func codexFixture(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata/codex", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
 }
 
 func TestCodexTailerRestartsOnShrink(t *testing.T) {

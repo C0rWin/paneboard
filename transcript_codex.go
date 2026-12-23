@@ -4,26 +4,221 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/klauspost/compress/zstd"
 )
+
+// codexScanEvery paces the search for new sub-agent rollouts; their own files are followed every poll.
+const codexScanEvery = 10 * time.Second
+
+var codexZstd, _ = zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
 
 // codexTailer follows a Codex rollout: {"timestamp":…,"type":"response_item"|"event_msg"|…,"payload":{…}}.
 type codexTailer struct {
 	lf      lineFile
+	zstRead bool // a .jsonl.zst is a finished session: read once
+	child   bool // a sub-agent's rollout, which does not look for agents of its own
+	id      string
+	created time.Time
 	pending map[string]pendingCall
+	calls   map[string]codexCall
+	cells   []Job
+	cellsAt time.Time
+	subs    map[string]*codexSub // by rollout path without .zst
+	notSub  map[string]bool
+	scanAt  time.Time
 	s       Session
 }
 
+// codexCall is an open exec call (its intent) or a wait on a background cell.
+type codexCall struct{ intent, cell string }
+
+type codexSub struct {
+	label   string
+	created time.Time
+	t       *codexTailer
+}
+
 func newCodexTailer(path string) *codexTailer {
-	return &codexTailer{lf: lineFile{path: path}, pending: map[string]pendingCall{}, s: Session{File: path}}
+	return &codexTailer{
+		lf:      lineFile{path: path},
+		pending: map[string]pendingCall{},
+		calls:   map[string]codexCall{},
+		subs:    map[string]*codexSub{},
+		notSub:  map[string]bool{},
+		s:       Session{File: path},
+	}
 }
 
 func (t *codexTailer) update() error {
-	return t.lf.follow(func() { *t = *newCodexTailer(t.s.File) }, t.handle)
+	var err error
+	if strings.HasSuffix(t.s.File, ".zst") {
+		if !t.zstRead {
+			err = t.readZst()
+			t.zstRead = err == nil
+		}
+	} else {
+		err = t.lf.follow(func() {
+			child := t.child
+			*t = *newCodexTailer(t.s.File)
+			t.child = child
+		}, t.handle)
+	}
+	if err != nil {
+		return err
+	}
+	if !t.child {
+		t.updateSubs()
+	}
+	t.jobs()
+	return nil
 }
+
+func (t *codexTailer) readZst() error {
+	raw, err := os.ReadFile(t.s.File)
+	if err != nil {
+		return err
+	}
+	data, err := codexZstd.DecodeAll(raw, nil)
+	if err != nil {
+		return err
+	}
+	window := len(data) - fullWindow
+	for off := 0; off < len(data); {
+		end := bytes.IndexByte(data[off:], '\n')
+		if end < 0 {
+			end = len(data) - off
+		}
+		t.handle(data[off:off+end], off >= window)
+		off += end + 1
+	}
+	return nil
+}
+
+// updateSubs follows rollouts of agents this session spawned.
+func (t *codexTailer) updateSubs() {
+	if t.id == "" {
+		return
+	}
+	if time.Since(t.scanAt) >= codexScanEvery {
+		t.scanAt = time.Now()
+		t.scanSubs()
+	}
+	for key, sub := range t.subs {
+		// Finished sub-agent rollouts get compressed; the next scan finds the .zst.
+		if err := sub.t.update(); errors.Is(err, os.ErrNotExist) {
+			delete(t.subs, key)
+		}
+	}
+}
+
+func (t *codexTailer) scanSubs() {
+	root, ok := codexSessionsRoot(t.s.File)
+	if !ok {
+		return
+	}
+	plain, _ := filepath.Glob(root + "/*/*/*/rollout-*.jsonl")
+	zst, _ := filepath.Glob(root + "/*/*/*/rollout-*.jsonl.zst")
+	for _, f := range append(plain, zst...) {
+		key := strings.TrimSuffix(f, ".zst")
+		if key == t.s.File || t.subs[key] != nil || t.notSub[key] {
+			continue
+		}
+		// Written before this session began, it cannot be one of its agents.
+		if st, err := os.Stat(f); err != nil || st.ModTime().Before(t.created) {
+			t.notSub[key] = true
+			continue
+		}
+		m, ok := readCodexMeta(f)
+		if !ok {
+			continue // possibly still being written; look again next scan
+		}
+		sp := m.spawn()
+		if sp == nil || sp.ParentThreadID != t.id {
+			t.notSub[key] = true
+			continue
+		}
+		label := strings.TrimPrefix(sp.AgentPath, "/root/")
+		if sp.AgentNickname != "" {
+			label = strings.TrimSpace(label + " (" + sp.AgentNickname + ")")
+		}
+		c := newCodexTailer(f)
+		c.child = true
+		t.subs[key] = &codexSub{label: label, created: m.created(f), t: c}
+	}
+}
+
+// codexSessionsRoot finds <sessions> in <sessions>/YYYY/MM/DD/rollout-….jsonl.
+func codexSessionsRoot(path string) (string, bool) {
+	dir := filepath.Dir(path)
+	for _, n := range []int{2, 2, 4} {
+		base := filepath.Base(dir)
+		if len(base) != n || strings.Trim(base, "0123456789") != "" {
+			return "", false
+		}
+		dir = filepath.Dir(dir)
+	}
+	return dir, true
+}
+
+// jobs lists sub-agents (oldest first), then background exec cells.
+func (t *codexTailer) jobs() {
+	if len(t.subs) == 0 && len(t.cells) == 0 {
+		return
+	}
+	subs := make([]*codexSub, 0, len(t.subs))
+	for _, s := range t.subs {
+		subs = append(subs, s)
+	}
+	sort.Slice(subs, func(i, j int) bool {
+		if !subs[i].created.Equal(subs[j].created) {
+			return subs[i].created.Before(subs[j].created)
+		}
+		return subs[i].t.id < subs[j].t.id
+	})
+	jobs := make([]Job, 0, len(subs)+len(t.cells))
+	at := t.cellsAt
+	for _, sub := range subs {
+		cs := &sub.t.s
+		j := Job{ID: sub.t.id, Type: "subagent", Status: "running", Label: sub.label, Stage: cs.Action}
+		if cs.TurnEnded {
+			j.Status = "completed"
+		}
+		if cs.LastTextAt.After(cs.ActionAt) {
+			j.Stage = firstLine(cs.LastText)
+		}
+		jobs = append(jobs, j)
+		if cs.LastEvent.After(at) {
+			at = cs.LastEvent
+		}
+	}
+	t.s.Jobs, t.s.JobsAt = append(jobs, t.cells...), at
+}
+
+// cell tracks background exec cells: an exec that answers "Script running with cell ID N"
+// keeps running until a wait on cell N returns anything else.
+func (t *codexTailer) cell(c codexCall, out string, ts time.Time) {
+	m := codexCellRe.FindStringSubmatch(out)
+	switch {
+	case m != nil && c.cell == "":
+		t.cells = append(t.cells, Job{ID: "cell " + m[1], Type: "exec", Status: "running", Label: "exec cell " + m[1], Stage: c.intent})
+		t.cellsAt = ts
+	case m == nil && c.cell != "":
+		for i := range t.cells {
+			if t.cells[i].ID == "cell "+c.cell && t.cells[i].Status == "running" {
+				t.cells[i].Status, t.cellsAt = "completed", ts
+			}
+		}
+	}
+}
+
+var codexCellRe = regexp.MustCompile(`^\s*Script running with cell ID (\S+)`)
 
 var (
 	codexKeyType      = []byte(`"type":"`)
@@ -52,6 +247,11 @@ type codexLine struct {
 			Type    string      `json:"type"`
 			Content []codexText `json:"content"`
 		} `json:"item"`
+		Info *struct {
+			Total struct {
+				Tokens int64 `json:"total_tokens"`
+			} `json:"total_token_usage"`
+		} `json:"info"`
 	} `json:"payload"`
 }
 
@@ -75,6 +275,13 @@ func (t *codexTailer) handle(line []byte, inWindow bool) {
 		t.s.LastEvent = ts
 	}
 	typ := codexTopType(line)
+	if typ == "session_meta" && t.id == "" {
+		var m codexMeta
+		if json.Unmarshal(line, &m) == nil {
+			t.id, t.created = m.Payload.ID, m.Payload.Timestamp
+		}
+		return
+	}
 	if typ != "response_item" && typ != "event_msg" {
 		return
 	}
@@ -95,6 +302,12 @@ func (t *codexTailer) handle(line []byte, inWindow bool) {
 		case "task_complete", "turn_aborted":
 			t.s.TurnEnded = true
 			clear(t.pending)
+			clear(t.calls)
+		case "token_count":
+			// Cumulative for the thread; rate-limit-only events carry no info.
+			if p.Info != nil {
+				t.s.Tokens = p.Info.Total.Tokens
+			}
 		case "user_message":
 			t.goal(p.Message, ts)
 		case "item_completed":
@@ -119,17 +332,34 @@ func (t *codexTailer) handle(line []byte, inWindow bool) {
 		if name == "" {
 			name = "shell"
 		}
+		intent := codexIntent(args)
 		t.pending[p.CallID] = pendingCall{name, ts}
-		t.s.Action, t.s.ActionAt = name+" · "+codexIntent(args), ts
+		t.s.Action, t.s.ActionAt = name+" · "+intent, ts
 		if ph := codexCallPlan(name, args); ph != nil {
 			t.s.Phases = ph
 		}
+		switch name {
+		case "exec":
+			t.calls[p.CallID] = codexCall{intent: intent}
+		case "wait":
+			var w struct {
+				CellID json.RawMessage `json:"cell_id"`
+			}
+			if json.Unmarshal([]byte(args), &w) == nil && len(w.CellID) > 0 {
+				t.calls[p.CallID] = codexCall{cell: strings.Trim(string(w.CellID), `"`)}
+			}
+		}
 	case "function_call_output", "custom_tool_call_output":
 		delete(t.pending, p.CallID)
-		if codexFailed(codexOutput(p.Output)) {
+		out := codexOutput(p.Output)
+		if codexFailed(out) {
 			t.s.ErrStreak++
 		} else {
 			t.s.ErrStreak = 0
+		}
+		if c, ok := t.calls[p.CallID]; ok {
+			delete(t.calls, p.CallID)
+			t.cell(c, out, ts)
 		}
 	}
 }

@@ -1,0 +1,4 @@
+{"timestamp":"2026-12-23T09:00:20.100Z","ordinal":0,"type":"session_meta","payload":{"id":"01a2a300-0000-7000-8000-00000000bbbb","timestamp":"2026-12-23T09:00:20.000Z","cwd":"/home/dev/widget","originator":"codex-tui","source":{"subagent":{"thread_spawn":{"parent_thread_id":"01a2a300-0000-7000-8000-00000000aaaa","depth":1,"agent_path":"/root/docs_review","agent_nickname":"Ada","agent_role":null}}}}}
+{"timestamp":"2026-12-23T09:00:21.000Z","ordinal":1,"type":"event_msg","payload":{"type":"task_started","turn_id":"s1"}}
+{"timestamp":"2026-12-23T09:00:22.000Z","ordinal":2,"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Scanning the docs."}]}}
+{"timestamp":"2026-12-23T09:00:25.000Z","ordinal":3,"type":"response_item","payload":{"type":"custom_tool_call","status":"completed","call_id":"call_r1","name":"exec","input":"text(await tools.exec_command({cmd:\"rg TODO docs\"}));\n"}}
