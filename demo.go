@@ -104,6 +104,20 @@ func newDemo(now time.Time) *demoBackend {
 		d.panes = append(d.panes, p)
 	}
 	d.panes = append(d.panes, Pane{ID: "%10", Target: "lab:2.1", Window: "logs", Cmd: "tail", Path: "~/src/edge", Status: StShell, Activity: now})
+	git := map[string]*GitInfo{
+		"%1": {Branch: "billing-pg16", Worktree: true, Dirty: 7, PR: &PRInfo{Number: 470, State: "OPEN", Checks: "fail", Review: "REVIEW_REQUIRED"}},
+		"%2": {Branch: "feat/device-flow", Dirty: 2, PR: &PRInfo{Number: 477, State: "OPEN", Checks: "pending"}},
+		"%3": {Branch: "fix/checkout-flake", Worktree: true},
+		"%6": {Branch: "infra/staging-vpc", Dirty: 3},
+		"%7": {Branch: "perf/search-index", PR: &PRInfo{Number: 479, State: "OPEN", Checks: "pass", Review: "APPROVED"}},
+		"%8": {Branch: "deps/react-19", PR: &PRInfo{Number: 482, State: "OPEN", Checks: "pass", Review: "REVIEW_REQUIRED"}},
+	}
+	for i := range d.panes {
+		d.panes[i].Git = git[d.panes[i].ID]
+		if d.panes[i].ID == "%9" {
+			d.panes[i].Snoozed = now.Add(90 * time.Minute)
+		}
+	}
 	return d
 }
 
@@ -201,6 +215,17 @@ func (d *demoBackend) ack(p *Pane) error {
 }
 
 func (d *demoBackend) canJump() bool { return false }
+
+func (d *demoBackend) record(action) error { return nil }
+
+func (d *demoBackend) snooze(p *Pane, until time.Time) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if dp := d.pane(p.ID); dp != nil {
+		dp.Snoozed = until
+	}
+	return nil
+}
 
 func (d *demoBackend) adapter(name string) Adapter { return demoAdapter{name} }
 

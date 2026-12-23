@@ -34,8 +34,9 @@ func cacheDir() string {
 	return d
 }
 
-func statePath() string { return filepath.Join(cacheDir(), "state.json") }
-func acksPath() string  { return filepath.Join(cacheDir(), "acks.json") }
+func statePath() string   { return filepath.Join(cacheDir(), "state.json") }
+func acksPath() string    { return filepath.Join(cacheDir(), "acks.json") }
+func snoozesPath() string { return filepath.Join(cacheDir(), "snoozes.json") }
 
 type daemon struct {
 	tails    map[string]Tailer
@@ -127,7 +128,7 @@ func (d *daemon) tick(now time.Time) error {
 		d.files, d.lsofAt = files, now
 	}
 
-	acks := loadAcks()
+	acks, snoozes := loadStamps(acksPath()), loadStamps(snoozesPath())
 	used := map[string]bool{}
 	panes := make([]Pane, 0, len(raw))
 	for _, rp := range raw {
@@ -176,9 +177,18 @@ func (d *daemon) tick(now time.Time) error {
 		if at, ok := acks[p.ID]; ok && !lastChange(&p).After(time.UnixMilli(at)) {
 			p.Acked = true
 		}
-		if prev, seen := d.marks[p.ID]; d.started && seen && prev != p.Status && !p.Active {
-			if ev := statusEvent[p.Status]; ev != "" && cfg.notifies(ev) {
-				notify(p.ID, statusLabel[p.Status]+": "+p.Target, firstNonEmpty(p.Task, p.Window)+" — "+p.Reason)
+		if until, ok := snoozes[p.ID]; ok && time.UnixMilli(until).After(now) {
+			p.Snoozed = time.UnixMilli(until)
+		}
+		if prev, seen := d.marks[p.ID]; d.started && seen && prev != p.Status && !p.Active && p.Snoozed.IsZero() {
+			if ev := statusEvent[p.Status]; ev != "" {
+				title, body := statusLabel[p.Status]+": "+p.Target, firstNonEmpty(p.Task, p.Window)+" — "+p.Reason
+				if cfg.notifies(ev) {
+					notify(p.ID, title, body)
+				}
+				if slices.Contains(cfg.Push.On, ev) {
+					push(title, body)
+				}
 			}
 		}
 		d.marks[p.ID] = p.Status
@@ -257,22 +267,31 @@ func loadState() (State, error) {
 	return st, json.Unmarshal(b, &st)
 }
 
-func loadAcks() map[string]int64 {
-	acks := map[string]int64{}
-	if b, err := os.ReadFile(acksPath()); err == nil {
-		_ = json.Unmarshal(b, &acks)
+// loadStamps reads a pane id → unix-ms map (acks: seen at; snoozes: muted until).
+func loadStamps(path string) map[string]int64 {
+	m := map[string]int64{}
+	if b, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(b, &m)
 	}
-	return acks
+	return m
+}
+
+// setStamp stores or (at zero time) removes one pane's stamp.
+func setStamp(path, id string, t time.Time) error {
+	m := loadStamps(path)
+	if t.IsZero() {
+		delete(m, id)
+	} else {
+		m[id] = t.UnixMilli()
+	}
+	return writeJSON(path, m)
 }
 
 func toggleAck(p *Pane) error {
-	acks := loadAcks()
 	if p.Acked {
-		delete(acks, p.ID)
-	} else {
-		acks[p.ID] = time.Now().UnixMilli()
+		return setStamp(acksPath(), p.ID, time.Time{})
 	}
-	return writeJSON(acksPath(), acks)
+	return setStamp(acksPath(), p.ID, time.Now())
 }
 
 // statusEvent names the [notify] on events a status change can trigger.

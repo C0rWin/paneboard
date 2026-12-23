@@ -11,19 +11,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-const (
-	cDark   = lipgloss.Color("#282a36")
-	cSel    = lipgloss.Color("#44475a")
-	cFg     = lipgloss.Color("#f8f8f2")
-	cAccent = lipgloss.Color("#bd93f9")
-)
-
-var (
-	sectionStyle = lipgloss.NewStyle().Bold(true).Foreground(cAccent)
-	keyStyle     = lipgloss.NewStyle().Background(cSel).Foreground(cFg).Bold(true)
-	titleStyle   = lipgloss.NewStyle().Bold(true).Foreground(cFg)
-)
-
 // group is one section of the list; need and blocked share "waiting on you".
 type group struct {
 	key   string
@@ -32,6 +19,9 @@ type group struct {
 }
 
 func groupOf(p *Pane) group {
+	if !p.Snoozed.IsZero() {
+		return group{"snoozed", "💤 SNOOZED", statusColor[StIdle]}
+	}
 	if p.Acked && p.Status.waitsOnUser() {
 		return group{"seen", "SEEN", statusColor[StIdle]}
 	}
@@ -180,6 +170,8 @@ func (m *model) footer() string {
 		return keyStyle.Render(" / ") + " " + m.in.View() + dimStyle.Render("   enter done · esc clear")
 	case modeSearchInput:
 		return keyStyle.Render(" search screens ") + " " + m.in.View() + dimStyle.Render("   enter search · esc cancel")
+	case modeSnooze:
+		return keyStyle.Render(" snooze for ") + " " + m.in.View() + dimStyle.Render("   30m, 2h or minutes · enter snooze · esc cancel")
 	case modeReply:
 		switch m.reply.kind {
 		case replyApproval:
@@ -202,7 +194,7 @@ func (m *model) footer() string {
 	if !m.agentsOnly {
 		scope = "agents only"
 	}
-	return keys("↑↓", "select", "enter", "open", "r", "reply", "n", "next waiting", "/", "filter", "f", "search", "a", "mark seen", "tab", scope, "?", "help", "q", "quit")
+	return keys("↑↓", "select", "enter", "open", "r", "reply", "n", "next waiting", "/", "filter", "f", "search", "a", "seen", "z", "snooze", "tab", scope, "?", "help", "q", "quit")
 }
 
 // ── list ────────────────────────────────────────────────────────────────────
@@ -239,6 +231,10 @@ func (m *model) listLines(w, h int) []string {
 			lines = append(lines, m.row(p, w, now))
 			owner = append(owner, vi)
 		}
+		for _, j := range runningJobs(p, 3) {
+			lines = append(lines, jobRow(j, w))
+			owner = append(owner, vi)
+		}
 	}
 	if len(lines) == 0 {
 		m.lineOwner = nil
@@ -271,6 +267,47 @@ func age(p *Pane, now time.Time) string {
 	return ago(now.Sub(p.Activity))
 }
 
+// runningJobs are the subagents and background jobs started for the current request.
+func runningJobs(p *Pane, limit int) []Job {
+	s := p.Sess
+	if s == nil || s.JobsAt.Before(s.GoalAt) {
+		return nil
+	}
+	var out []Job
+	for _, j := range s.Jobs {
+		if j.Status == "running" && len(out) < limit {
+			out = append(out, j)
+		}
+	}
+	return out
+}
+
+func jobRow(j Job, w int) string {
+	text := "      └ ⠋ " + firstNonEmpty(j.Label, j.ID)
+	if j.Stage != "" {
+		text += " · " + j.Stage
+	}
+	return dimStyle.Render(ansi.Truncate(text, w, "…"))
+}
+
+// prMark is the pull request's checks at a glance: ✓ pass, ✗ fail, ● pending, merged ⇡.
+func prMark(g *GitInfo) string {
+	if g == nil || g.PR == nil {
+		return ""
+	}
+	switch {
+	case g.PR.State == "MERGED":
+		return lipgloss.NewStyle().Foreground(statusColor[StDone]).Render("⇡")
+	case g.PR.Checks == "fail":
+		return lipgloss.NewStyle().Foreground(statusColor[StStuck]).Render("✗")
+	case g.PR.Checks == "pending":
+		return lipgloss.NewStyle().Foreground(statusColor[StNeed]).Render("●")
+	case g.PR.Checks == "pass":
+		return lipgloss.NewStyle().Foreground(statusColor[StWorking]).Render("✓")
+	}
+	return dimStyle.Render("#")
+}
+
 func rowParts(p *Pane, now time.Time) (tag, title, meta string) {
 	tag, title = splitTask(p)
 	if p.Sess != nil {
@@ -278,7 +315,14 @@ func rowParts(p *Pane, now time.Time) (tag, title, meta string) {
 			meta = miniBar(done, total, 6) + " "
 		}
 	}
-	return tag, title, meta + dimStyle.Render(padLeft(age(p, now), 4))
+	if mark := prMark(p.Git); mark != "" {
+		meta += mark + " "
+	}
+	when := age(p, now)
+	if !p.Snoozed.IsZero() {
+		when = "→" + p.Snoozed.Local().Format("15:04")
+	}
+	return tag, title, meta + dimStyle.Render(padLeft(when, 4))
 }
 
 func padLeft(s string, w int) string {
@@ -306,6 +350,9 @@ func (m *model) selectedRow(p *Pane, w int, now time.Time) []string {
 	l1 := lipgloss.NewStyle().Background(color).Foreground(cDark).Bold(true).
 		Render(head + padCells(ansi.Truncate(title, room, "…"), room) + " " + plainMeta)
 	sub := p.Target
+	if p.Git != nil {
+		sub += " ⎇ " + p.Git.Branch
+	}
 	if p.Reason != "" {
 		sub += " · " + p.Reason
 	}
@@ -410,10 +457,18 @@ func (m *model) detailLines(w, h int) []string {
 	if a := age(p, now); a != "" {
 		meta = append([]string{a}, meta...)
 	}
-	if p.Sess != nil && p.Sess.Cost > 0 {
-		meta = append(meta, fmt.Sprintf("$%.2f", p.Sess.Cost))
+	if s := p.Sess; s != nil && s.Cost > 0 {
+		meta = append(meta, fmt.Sprintf("$%.2f", s.Cost))
+	} else if s != nil && s.Tokens > 0 {
+		meta = append(meta, tokens(s.Tokens)+" tok")
+	}
+	if !p.Snoozed.IsZero() {
+		meta = append(meta, "snoozed until "+p.Snoozed.Local().Format("15:04"))
 	}
 	add(statusBadge(p.Status) + "  " + dimStyle.Render(strings.Join(meta, " · ")))
+	if g := p.Git; g != nil {
+		add(gitLine(g))
+	}
 	if p.Reason != "" {
 		text(plain(p.Reason), 2, lipgloss.NewStyle().Foreground(statusColor[p.Status]))
 	}
@@ -498,6 +553,38 @@ func (m *model) detailLines(w, h int) []string {
 	return append(out, box(boxTitle, lines, w)...)
 }
 
+func tokens(n int64) string {
+	switch {
+	case n >= 1_000_000:
+		return fmt.Sprintf("%.1fM", float64(n)/1e6)
+	case n >= 1000:
+		return fmt.Sprintf("%dk", n/1000)
+	}
+	return fmt.Sprint(n)
+}
+
+// gitLine is "⎇ branch (worktree) · 3 changed · PR #12 open · checks ✓ · approved".
+func gitLine(g *GitInfo) string {
+	parts := []string{"⎇ " + g.Branch}
+	if g.Worktree {
+		parts[0] += " (worktree)"
+	}
+	if g.Dirty > 0 {
+		parts = append(parts, fmt.Sprintf("%d changed", g.Dirty))
+	}
+	line := dimStyle.Render(strings.Join(parts, " · "))
+	if pr := g.PR; pr != nil {
+		line += dimStyle.Render(fmt.Sprintf(" · PR #%d %s", pr.Number, strings.ToLower(pr.State)))
+		if pr.Checks != "" {
+			line += dimStyle.Render(" · checks ") + prMark(g)
+		}
+		if pr.Review != "" {
+			line += dimStyle.Render(" · " + strings.ToLower(strings.ReplaceAll(pr.Review, "_", " ")))
+		}
+	}
+	return line
+}
+
 func (m *model) composer(w int) []string {
 	m.ta.SetWidth(w - 4)
 	out := []string{""}
@@ -516,6 +603,7 @@ var helpRows = [][2]string{
 	{"r", "reply: write to the agent, approve, or open its question"},
 	{"n", "jump to the next session waiting on you"},
 	{"a", "mark seen: quiet a waiting session until it changes"},
+	{"z", "snooze a session for a while (z again wakes it)"},
 	{"/", "filter by anything: task, request, reply, path, status"},
 	{"f", "search the scrollback of every pane"},
 	{"ctrl+u ctrl+d", "scroll the screen preview (or wheel over it)"},

@@ -132,9 +132,17 @@ func (s Status) waitsOnUser() bool {
 	return s == StNeed || s == StBlocked || s == StTurn || s == StDone
 }
 
+// muted is true for a seen waiting pane or a snoozed one: it leaves counters and alerts.
+func (p *Pane) muted() bool {
+	return !p.Snoozed.IsZero() || p.Acked && p.Status.waitsOnUser()
+}
+
 func sortKey(p *Pane) int {
 	k := map[Status]int{StStuck: 0, StNeed: 10, StBlocked: 20, StTurn: 30, StWorking: 40, StDone: 50, StIdle: 60, StShell: 70}[p.Status]
-	if p.Acked && p.Status.waitsOnUser() {
+	switch {
+	case !p.Snoozed.IsZero():
+		k = 55
+	case p.Acked && p.Status.waitsOnUser():
 		k = 45
 	}
 	return k
