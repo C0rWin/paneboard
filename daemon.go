@@ -180,13 +180,15 @@ func (d *daemon) tick(now time.Time) error {
 			if p.Sess != nil {
 				since = p.Sess.Started
 			}
-			p.Git = d.git.info(p.Path, since, now)
+			// Idle and finished agents rarely change their checkout; poll it less.
+			quiet := d.marks[p.ID] == StIdle || d.marks[p.ID] == StDone
+			p.Git = d.git.info(p.Path, since, now, quiet)
 			if p.Sess != nil {
 				p.Repos = d.git.sessionRepos(p.Path, p.Sess.Files, now)
 			}
 			// Agents started outside a checkout often work in worktrees below it.
 			if p.Git == nil && len(p.Repos) > 0 {
-				p.Git = d.git.info(p.Repos[0].Root, since, now)
+				p.Git = d.git.info(p.Repos[0].Root, since, now, quiet)
 			}
 		}
 		p.Status, p.Reason = classify(&p, now)

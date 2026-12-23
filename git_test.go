@@ -123,11 +123,11 @@ func settle(c *gitCache, path string, now time.Time) *GitInfo {
 }
 
 func settleSince(c *gitCache, path string, since, now time.Time) *GitInfo {
-	c.info(path, since, now)
+	c.info(path, since, now, false)
 	c.wg.Wait()
-	c.info(path, since, now)
+	c.info(path, since, now, false)
 	c.wg.Wait()
-	return c.info(path, since, now)
+	return c.info(path, since, now, false)
 }
 
 func TestGitCachePR(t *testing.T) {
@@ -227,7 +227,7 @@ func TestGitCacheNonBlocking(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	start := time.Now()
 	for range 3 {
-		if g := c.info("/repo", time.Time{}, now.Add(time.Second)); g != nil {
+		if g := c.info("/repo", time.Time{}, now.Add(time.Second), false); g != nil {
 			t.Fatalf("info before the first refresh = %+v, want nil", *g)
 		}
 	}
@@ -239,17 +239,27 @@ func TestGitCacheNonBlocking(t *testing.T) {
 	if n := calls.Load(); n != 3 {
 		t.Errorf("runner calls = %d, want 3 (one refresh, single-flight)", n)
 	}
-	if g := c.info("/repo", time.Time{}, now.Add(5*time.Second)); g == nil || g.Branch != "feature/x" {
+	if g := c.info("/repo", time.Time{}, now.Add(5*time.Second), false); g == nil || g.Branch != "feature/x" {
 		t.Errorf("info after refresh = %+v", g)
 	}
 	c.wg.Wait()
 	if n := calls.Load(); n != 3 {
 		t.Errorf("fresh entry refreshed again: %d calls", n)
 	}
-	c.info("/repo", time.Time{}, now.Add(12*time.Second))
+	c.info("/repo", time.Time{}, now.Add(12*time.Second), true)
 	c.wg.Wait()
-	if n := calls.Load(); n != 6 {
-		t.Errorf("stale entry not refreshed: %d calls, want 6", n)
+	if n := calls.Load(); n != 3 {
+		t.Errorf("a quiet pane refreshed before a minute: %d calls", n)
+	}
+	c.info("/repo", time.Time{}, now.Add(12*time.Second), false)
+	c.wg.Wait()
+	if n := calls.Load(); n != 5 {
+		t.Errorf("stale entry not refreshed without the base: %d calls, want 5", n)
+	}
+	c.info("/repo", time.Time{}, now.Add(31*time.Second), false)
+	c.wg.Wait()
+	if n := calls.Load(); n != 8 {
+		t.Errorf("base not reread after %v: %d calls, want 8", gitSlowTTL, n)
 	}
 }
 
@@ -270,7 +280,7 @@ func TestGitCacheConcurrencyBound(t *testing.T) {
 	})
 	now := time.Unix(1_800_000_000, 0)
 	for i := range 20 {
-		c.info(filepath.Join("/repo", string(rune('a'+i))), time.Time{}, now)
+		c.info(filepath.Join("/repo", string(rune('a'+i))), time.Time{}, now, false)
 	}
 	c.wg.Wait()
 	if p := peak.Load(); p > gitMaxProcs || p < 2 {
@@ -282,11 +292,11 @@ func TestGitCacheEvict(t *testing.T) {
 	f := &fakeRepo{branch: "feature/x"}
 	c := testCache(f.run)
 	now := time.Unix(1_800_000_000, 0)
-	c.info("/old", time.Time{}, now)
+	c.info("/old", time.Time{}, now, false)
 	c.wg.Wait()
-	c.info("/new", time.Time{}, now.Add(5*time.Minute))
+	c.info("/new", time.Time{}, now.Add(5*time.Minute), false)
 	c.wg.Wait()
-	c.info("/new", time.Time{}, now.Add(11*time.Minute))
+	c.info("/new", time.Time{}, now.Add(11*time.Minute), false)
 	c.wg.Wait()
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -382,9 +392,9 @@ func TestGitCacheRealGit(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			c.info(tc.path, time.Time{}, now)
+			c.info(tc.path, time.Time{}, now, false)
 			c.wg.Wait()
-			got := c.info(tc.path, time.Time{}, now)
+			got := c.info(tc.path, time.Time{}, now, false)
 			switch {
 			case tc.want == nil && got != nil:
 				t.Errorf("info = %+v, want nil", *got)

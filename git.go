@@ -17,6 +17,8 @@ import (
 
 const (
 	gitRepoTTL   = 10 * time.Second
+	gitSlowTTL   = 30 * time.Second // session stats and distance to the default branch
+	gitQuietTTL  = time.Minute      // repositories of idle and finished agents
 	gitEvictIdle = 10 * time.Minute
 	gitMaxProcs  = 4
 	gitTimeout   = 15 * time.Second
@@ -53,6 +55,7 @@ type repoEntry struct {
 	info     *GitInfo // nil outside a repository; PR is never set here
 	detached bool
 	at, used time.Time
+	baseAt   time.Time // Base and BaseBehind are read less often than the rest
 	fetched  bool
 	busy     bool
 }
@@ -179,7 +182,7 @@ func (c *gitCache) sessionRepos(path string, files []string, now time.Time) []*G
 // repoState reads a repository's state and what the session changed in it, waiting on git.
 func repoState(dir string, since time.Time) (*GitInfo, error) {
 	c := newGitCache()
-	g, _ := c.readRepo(dir)
+	g, _ := c.readRepo(dir, true)
 	if g == nil {
 		return nil, fmt.Errorf("no git repository at %s", shortPath(dir))
 	}
@@ -210,28 +213,34 @@ func (c *gitCache) exec(dir, name string, args ...string) ([]byte, error) {
 
 // info returns the last known state of the repository at path, or nil when path is not
 // in a repository or has not been looked at yet; since (zero without a session) scopes
-// the session stats. It never waits on git or gh.
-func (c *gitCache) info(path string, since, now time.Time) *GitInfo {
+// the session stats. quiet (an idle or finished agent) refreshes less often. It never
+// waits on git or gh.
+func (c *gitCache) info(path string, since, now time.Time, quiet bool) *GitInfo {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.sweep(now)
 
+	ttl := gitRepoTTL
+	if quiet {
+		ttl = gitQuietTTL
+	}
 	e := c.repo[path]
 	if e == nil {
 		e = &repoEntry{}
 		c.repo[path] = e
 	}
 	e.used = now
-	if !e.busy && (!e.fetched || now.Sub(e.at) >= gitRepoTTL) {
+	if !e.busy && (!e.fetched || now.Sub(e.at) >= ttl) {
 		e.busy = true
-		c.wg.Go(func() { c.refreshRepo(e, path, now) })
+		withBase := now.Sub(e.baseAt) >= max(gitSlowTTL, ttl)
+		c.wg.Go(func() { c.refreshRepo(e, path, now, withBase) })
 	}
 	if e.info == nil {
 		return nil
 	}
 	g := *e.info
 	if !since.IsZero() {
-		c.sessFor(g.Root, since, now).apply(&g)
+		c.sessFor(g.Root, since, now, max(gitSlowTTL, ttl)).apply(&g)
 	}
 	if cfg.Git.PR && c.gh && !e.detached && !slices.Contains(defaultBranches, g.Branch) {
 		g.PR = c.prFor(g.Root, g.Branch, now)
@@ -240,7 +249,7 @@ func (c *gitCache) info(path string, since, now time.Time) *GitInfo {
 }
 
 // sessFor is info's session half; c.mu is held.
-func (c *gitCache) sessFor(root string, since, now time.Time) sessStats {
+func (c *gitCache) sessFor(root string, since, now time.Time, ttl time.Duration) sessStats {
 	key := root + "\x00" + strconv.FormatInt(since.Unix(), 10)
 	e := c.sess[key]
 	if e == nil {
@@ -248,7 +257,7 @@ func (c *gitCache) sessFor(root string, since, now time.Time) sessStats {
 		c.sess[key] = e
 	}
 	e.used = now
-	if !e.busy && (!e.fetched || now.Sub(e.at) >= gitRepoTTL) {
+	if !e.busy && (!e.fetched || now.Sub(e.at) >= ttl) {
 		e.busy = true
 		c.wg.Go(func() { c.refreshSess(e, root, since, now) })
 	}
@@ -300,15 +309,22 @@ func (c *gitCache) sweep(now time.Time) {
 	}
 }
 
-func (c *gitCache) refreshRepo(e *repoEntry, path string, now time.Time) {
-	info, detached := c.readRepo(path)
+func (c *gitCache) refreshRepo(e *repoEntry, path string, now time.Time, withBase bool) {
+	info, detached := c.readRepo(path, withBase)
 	c.mu.Lock()
+	if withBase {
+		e.baseAt = now
+	} else if info != nil && e.info != nil && info.Root == e.info.Root {
+		info.Base, info.BaseBehind = e.info.Base, e.info.BaseBehind
+	}
 	e.info, e.detached = info, detached
 	e.at, e.fetched, e.busy = now, true, false
 	c.mu.Unlock()
 }
 
-func (c *gitCache) readRepo(path string) (*GitInfo, bool) {
+// readRepo reads where path's checkout stands; the default branch and how far behind it
+// HEAD is only withBase.
+func (c *gitCache) readRepo(path string, withBase bool) (*GitInfo, bool) {
 	out, err := c.exec(path, "git", "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir")
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	if err != nil || len(lines) != 3 {
@@ -325,6 +341,9 @@ func (c *gitCache) readRepo(path string) (*GitInfo, bool) {
 		if out, err := c.exec(g.Root, "git", "rev-parse", "--short", "HEAD"); err == nil {
 			g.Branch = strings.TrimSpace(string(out))
 		}
+	}
+	if !withBase {
+		return g, detached
 	}
 	if out, err := c.exec(g.Root, "git", "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"); err == nil {
 		g.Base = strings.TrimSpace(string(out))
