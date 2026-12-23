@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
@@ -116,6 +118,45 @@ func claudeSameStart(procStart string, startedAt int64, started time.Time) bool 
 }
 
 func (claudeAdapter) NewTailer(path string) Tailer { return newClaudeTailer(path) }
+
+// claudeLive caches each process's registration by mtime, so a tick costs one stat.
+var claudeLive = struct {
+	sync.Mutex
+	m map[string]claudeLiveEntry // by file path
+}{m: map[string]claudeLiveEntry{}}
+
+type claudeLiveEntry struct {
+	mtime time.Time
+	state TitleState
+}
+
+// LiveState reads `status` from ~/.claude/sessions/<pid>.json: "busy", "idle", "shell" (turn over,
+// background shells still running) or "waiting" (waitingFor "permission prompt") on a dialog.
+func (claudeAdapter) LiveState(pid int) (TitleState, bool) {
+	path := homeDir(".claude") + "sessions/" + strconv.Itoa(pid) + ".json"
+	st, err := os.Stat(path)
+	if err != nil {
+		return StateUnknown, false
+	}
+	claudeLive.Lock()
+	defer claudeLive.Unlock()
+	if e, ok := claudeLive.m[path]; ok && e.mtime.Equal(st.ModTime()) {
+		return e.state, e.state != StateUnknown
+	}
+	var r struct {
+		Status string `json:"status"`
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(b, &r) != nil {
+		return StateUnknown, false
+	}
+	state := map[string]TitleState{"busy": StateWorking, "idle": StateIdle, "waiting": StateAttention, "shell": StateIdle}[r.Status]
+	if len(claudeLive.m) > 256 {
+		clear(claudeLive.m)
+	}
+	claudeLive.m[path] = claudeLiveEntry{st.ModTime(), state}
+	return state, state != StateUnknown
+}
 
 // A selection list ("❯ 1. Yes") with an "Esc to cancel" hint below it is a permission dialog or
 // an AskUserQuestion form.

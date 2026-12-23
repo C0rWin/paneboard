@@ -267,3 +267,123 @@ func TestClaudeInput(t *testing.T) {
 		})
 	}
 }
+
+func claudeFixture(t *testing.T, name string) *Session {
+	t.Helper()
+	tl := newClaudeTailer(filepath.Join("testdata", "claude", name))
+	if err := tl.update(); err != nil {
+		t.Fatal(err)
+	}
+	return tl.snapshot()
+}
+
+func TestClaudeTaskPhases(t *testing.T) {
+	cases := []struct {
+		fixture string
+		want    []Phase
+	}{
+		{"tasks.jsonl", []Phase{{Name: "Tasks", Tasks: []Task{
+			{"Measure hit rate", "completed"}, {"Enable in staging (eu)", "in_progress"}, {"Roll out to prod", "pending"}}}}},
+		// A finished list is cleared by the next TaskCreate; deleted tasks go; TaskGet refreshes status.
+		{"tasks_reset.jsonl", []Phase{{Name: "Tasks", Tasks: []Task{{"gamma", "in_progress"}}}}},
+		// TaskList replaces the list; a TodoWrite list stays beside it.
+		{"tasklist.jsonl", []Phase{
+			{Name: "Todos", Tasks: []Task{{"Draft the email", "in_progress"}}},
+			{Name: "Tasks", Tasks: []Task{{"Pick a venue", "completed"}, {"Book catering", "pending"}}}}},
+	}
+	for _, c := range cases {
+		t.Run(c.fixture, func(t *testing.T) {
+			if got := claudeFixture(t, c.fixture).Phases; !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("got  %+v\nwant %+v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestClaudeJobs(t *testing.T) {
+	cases := []struct {
+		fixture string
+		jobs    []Job
+		jobsAt  string
+	}{
+		{"jobs.jsonl", []Job{
+			{ID: "toolu_ag1", Type: "agent", Status: "completed", Label: "Survey call sites"},
+			{ID: "toolu_ag2", Type: "agent", Status: "completed", Label: "Review docs config", Stage: `Agent "Review docs config" finished`},
+			{ID: "toolu_bg1", Type: "bash", Status: "running", Label: "Watch the docs build", Stage: "built 9 of 12"},
+			{ID: "toolu_bg2", Type: "bash", Status: "killed", Label: "Tail server log"},
+			{ID: "toolu_bg3", Type: "bash", Status: "running", Label: "python3 -m http.server 8000"},
+			{ID: "toolu_mon", Type: "monitor", Status: "running", Label: "PR 12 checks", Stage: "lint: pass"},
+			{ID: "bold55", Type: "task", Status: "failed", Label: "Sync assets", Stage: `Background command "Sync assets" failed with exit code 2`},
+		}, "2026-12-23T16:00:32Z"},
+		{"jobs_interrupted.jsonl", []Job{
+			{ID: "toolu_ag9", Type: "agent", Status: "killed", Label: "Bisect the regression"},
+		}, "2026-12-23T17:00:09Z"},
+	}
+	for _, c := range cases {
+		t.Run(c.fixture, func(t *testing.T) {
+			s := claudeFixture(t, c.fixture)
+			if !reflect.DeepEqual(s.Jobs, c.jobs) {
+				t.Fatalf("jobs\ngot  %+v\nwant %+v", s.Jobs, c.jobs)
+			}
+			if want, _ := time.Parse(time.RFC3339, c.jobsAt); !s.JobsAt.Equal(want) {
+				t.Fatalf("jobs at %v, want %v", s.JobsAt, want)
+			}
+			if len(s.Pending) != 0 {
+				t.Fatalf("pending = %v", s.Pending)
+			}
+		})
+	}
+}
+
+func TestClaudeLiveState(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, ".claude", "sessions", "4242.json")
+	mtime := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	write := func(content string) {
+		claudeWriteFile(t, path, content)
+		mtime = mtime.Add(time.Second)
+		if err := os.Chtimes(path, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type res struct {
+		state TitleState
+		ok    bool
+	}
+	cases := []struct {
+		name, content string
+		want          res
+	}{
+		{"busy", `{"pid":4242,"status":"busy"}`, res{StateWorking, true}},
+		{"idle", `{"pid":4242,"status":"idle"}`, res{StateIdle, true}},
+		{"permission prompt", `{"pid":4242,"status":"waiting","waitingFor":"permission prompt"}`, res{StateAttention, true}},
+		{"turn over, background shell running", `{"pid":4242,"status":"shell"}`, res{StateIdle, true}},
+		{"unknown status", `{"pid":4242,"status":"compacting"}`, res{StateUnknown, false}},
+		{"half-written file", `{"pid":4242,"sta`, res{StateUnknown, false}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			write(c.content)
+			if s, ok := (claudeAdapter{}).LiveState(4242); (res{s, ok}) != c.want {
+				t.Fatalf("got %v %v, want %+v", s, ok, c.want)
+			}
+		})
+	}
+	t.Run("unchanged mtime is served from cache", func(t *testing.T) {
+		write(`{"pid":4242,"status":"busy"}`)
+		_, _ = (claudeAdapter{}).LiveState(4242)
+		claudeWriteFile(t, path, `{"pid":4242,"status":"idle"}`)
+		if err := os.Chtimes(path, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+		if s, _ := (claudeAdapter{}).LiveState(4242); s != StateWorking {
+			t.Fatalf("got %v, want cached working", s)
+		}
+	})
+	t.Run("no registration", func(t *testing.T) {
+		if s, ok := (claudeAdapter{}).LiveState(1); ok || s != StateUnknown {
+			t.Fatalf("got %v %v", s, ok)
+		}
+	})
+}
