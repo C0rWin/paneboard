@@ -1,10 +1,19 @@
 # paneboard
 
+[![CI](https://github.com/C0rWin/paneboard/actions/workflows/ci.yml/badge.svg)](https://github.com/C0rWin/paneboard/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/C0rWin/paneboard)](https://github.com/C0rWin/paneboard/releases/latest)
+[![Go](https://img.shields.io/github/go-mod/go-version/C0rWin/paneboard)](go.mod)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 An inbox for the coding agents running in your tmux.
 
 You have eight agents in eight panes. One has been stuck on a test run for half an hour, two are waiting for an answer, and one finished an hour ago. paneboard shows all of that in one popup, tells you how far each agent has got, and lets you reply without visiting the pane.
 
 ![paneboard demo](docs/demo.gif)
+
+| Reply without leaving the popup | Search every pane | Light theme |
+|---|---|---|
+| ![Replying to an agent](docs/reply.png) | ![Searching the scrollback of all panes](docs/search.png) | ![The light theme](docs/light.png) |
 
 It needs no setup inside the agents: no hooks, no plugins, no wrapper you have to launch them through. paneboard finds the agent process under each pane and reads the transcript the agent already writes to disk. That also means it picks up sessions that were running before you installed it.
 

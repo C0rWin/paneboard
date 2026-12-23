@@ -18,6 +18,8 @@ PANEBOARD_CACHE_DIR=/tmp/pb-dev go run . daemon
 
 and read `/tmp/pb-dev/state.json`.
 
+The README images are rendered from demo mode with [vhs](https://github.com/charmbracelet/vhs): `docs/demo.tape` for the GIF, `docs/screens.tape` and `docs/light.tape` for the screenshots, `rsvg-convert docs/social.svg -o docs/social.png` for the social preview. Build `./paneboard` first.
+
 ## Adding an agent
 
 An agent is one adapter file plus a transcript reader. Start from the closest existing one: `agent_omp.go` reads a terminal title, `agent_claude.go` finds its transcript through a pid file, `agent_codex.go` through the session's own metadata.

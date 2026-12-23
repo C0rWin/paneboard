@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1280" height="640" viewBox="0 0 1280 640">
+  <!-- GitHub social preview: rsvg-convert docs/social.svg -o docs/social.png -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1e1f29"/>
+      <stop offset="1" stop-color="#2b2140"/>
+    </linearGradient>
+    <clipPath id="shot"><rect x="80" y="214" width="1120" height="400" rx="14"/></clipPath>
+  </defs>
+  <rect width="1280" height="640" fill="url(#bg)"/>
+  <text x="80" y="112" font-family="JetBrainsMonoNL Nerd Font, JetBrains Mono, monospace" font-size="64" font-weight="800" fill="#bd93f9">paneboard</text>
+  <text x="80" y="166" font-family="JetBrainsMonoNL Nerd Font, JetBrains Mono, monospace" font-size="27" fill="#f8f8f2">An inbox for the coding agents running in your tmux</text>
+  <text x="1200" y="112" text-anchor="end" font-family="JetBrainsMonoNL Nerd Font, JetBrains Mono, monospace" font-size="24" fill="#ff5555">⚠ stuck <tspan fill="#ffb86c">? needs you</tspan> <tspan fill="#50fa7b">⠋ working</tspan></text>
+  <g clip-path="url(#shot)">
+    <image x="80" y="214" width="1120" height="602" xlink:href="reply.png"/>
+  </g>
+  <rect x="80" y="214" width="1120" height="400" rx="14" fill="none" stroke="#6272a4" stroke-width="2"/>
+</svg>
