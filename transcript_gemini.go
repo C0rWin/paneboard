@@ -35,13 +35,19 @@ type geminiMsg struct {
 	reply  bool // a user record carrying only tool results
 	calls  []geminiCall
 	tokens int64
+	usage  Usage
+	model  string
 }
 
 type geminiCall struct {
 	name, intent, status string
+	file                 string // what an edit tool writes to
 	at                   time.Time
 	todos                []Task
 }
+
+// geminiEdits are the tools that change a file named by their file_path argument.
+var geminiEdits = map[string]bool{"write_file": true, "replace": true, "edit": true}
 
 func newGeminiTailer(path string) *geminiTailer {
 	t := &geminiTailer{path: path, msgs: map[string]*geminiMsg{}, s: Session{File: path}}
@@ -90,8 +96,14 @@ type geminiRecord struct {
 		Args        json.RawMessage `json:"args"`
 	} `json:"toolCalls"`
 	Tokens *struct {
-		Total int64 `json:"total"`
+		Input    int64 `json:"input"`
+		Output   int64 `json:"output"`
+		Cached   int64 `json:"cached"`
+		Thoughts int64 `json:"thoughts"`
+		Tool     int64 `json:"tool"`
+		Total    int64 `json:"total"`
 	} `json:"tokens"`
+	Model       string    `json:"model"`
 	LastUpdated time.Time `json:"lastUpdated"`
 	Set         *struct {
 		LastUpdated time.Time      `json:"lastUpdated"`
@@ -225,13 +237,25 @@ func (t *geminiTailer) add(r *geminiRecord) {
 		m.reply = reply && text == ""
 	}
 	m.text = clip(text, 2000)
-	if r.Tokens != nil {
-		m.tokens = r.Tokens.Total
+	if tk := r.Tokens; tk != nil {
+		m.tokens = tk.Total
+		// Gemini's prompt count includes the cached part and its output leaves thoughts out;
+		// tool-use prompt tokens are input too, so the parts add up to total.
+		m.usage = Usage{Input: max(tk.Input-tk.Cached, 0) + tk.Tool, Output: tk.Output + tk.Thoughts,
+			CacheRead: tk.Cached, Reasoning: tk.Thoughts}
 	}
+	m.model = r.Model
 	for _, c := range r.ToolCalls {
 		gc := geminiCall{name: c.DisplayName, intent: geminiIntent(c.Args), status: c.Status, at: c.Timestamp}
 		if gc.name == "" {
 			gc.name = c.Name
+		}
+		if geminiEdits[c.Name] {
+			var a struct {
+				FilePath string `json:"file_path"`
+			}
+			_ = json.Unmarshal(c.Args, &a)
+			gc.file = a.FilePath
 		}
 		if c.Name == "write_todos" {
 			gc.todos = geminiTodos(c.Args)
@@ -325,6 +349,10 @@ func geminiGoal(text string) string {
 func (t *geminiTailer) derive() {
 	s := Session{File: t.path, LastEvent: t.updated}
 	var pending []pendingCall
+	// A compaction puts its summary in front of the turns it keeps, so the newest message
+	// by time, not by order, sets the context.
+	var ctx int64
+	var ctxAt time.Time
 	for _, id := range t.order {
 		m := t.msgs[id]
 		if m.at.After(s.LastEvent) {
@@ -333,13 +361,26 @@ func (t *geminiTailer) derive() {
 		s.Tokens += m.tokens
 		switch m.typ {
 		case "user":
-			if m.reply {
+			switch {
+			case m.reply:
 				s.TurnEnded = false
-			} else if goal := geminiGoal(m.text); goal != "" {
-				s.Goal, s.GoalAt = goal, m.at
-				s.TurnEnded, s.ErrStreak, pending = false, 0, nil
+			case strings.HasPrefix(m.text, "<state_snapshot>"):
+				s.compacted(m.at)
+				if !m.at.Before(ctxAt) {
+					ctx, ctxAt = 0, m.at
+				}
+			default:
+				if goal := geminiGoal(m.text); goal != "" {
+					s.prompt(m.at)
+					s.Goal, s.GoalAt = goal, m.at
+					s.TurnEnded, s.ErrStreak, pending = false, 0, nil
+				}
 			}
 		case "gemini":
+			s.addUsage(m.usage, m.model)
+			if c := m.usage.Input + m.usage.CacheRead; c > 0 && !m.at.Before(ctxAt) {
+				ctx, ctxAt = c, m.at
+			}
 			if m.text != "" {
 				s.LastText, s.LastTextAt = m.text, m.at
 			}
@@ -360,6 +401,7 @@ func (t *geminiTailer) derive() {
 				switch c.status {
 				case "success":
 					s.ErrStreak = 0
+					s.edited(c.file)
 				case "error":
 					s.ErrStreak++
 				case "cancelled":
@@ -392,6 +434,7 @@ func (t *geminiTailer) derive() {
 			s.PendingAt = pending[0].at
 		}
 	}
+	s.Context = ctx
 	s.Goal = clip(s.Goal, 600)
 	t.s = s
 }

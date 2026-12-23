@@ -181,35 +181,49 @@ func TestGeminiTailer(t *testing.T) {
 			Phases: []Phase{{Name: "Todos", Tasks: []Task{
 				{"Read the fetcher", "completed"}, {"Add retry loop", "in_progress"}, {"Run tests", "pending"}}}},
 			Tokens: 3050, LastEvent: at("2026-12-23T09:00:06.1Z"),
+			Model: "gemini-2.5-pro", Context: 1000, Usage: Usage{Input: 2850, Output: 200, Reasoning: 70},
+			Started: at("2026-12-23T09:00:01Z"), Turns: 1,
 		}},
 		{"ended.jsonl", Session{
 			Goal: "rename the config flag in @config.go", GoalAt: at("2026-12-23T10:00:00Z"),
 			LastText: "Renamed `--cfg` to `--config`.\n\n**DONE:** flag renamed", LastTextAt: at("2026-12-23T10:00:05Z"),
 			TurnEnded: true, Action: "Edit · /work/demo/config.go", ActionAt: at("2026-12-23T10:00:02Z"),
 			Tokens: 1100, LastEvent: at("2026-12-23T10:00:05.5Z"),
+			Model: "gemini-2.5-pro", Context: 500, Usage: Usage{Input: 600, Output: 200, CacheRead: 300, Reasoning: 30},
+			Started: at("2026-12-23T10:00:00Z"), Turns: 1, Files: []string{"/work/demo/config.go"},
 		}},
 		{"cancelled.jsonl", Session{
 			Goal: "delete the build cache", GoalAt: at("2026-12-23T11:00:00Z"),
 			LastText: "Removing the cache.", LastTextAt: at("2026-12-23T11:00:01Z"),
 			TurnEnded: true, Action: "Shell · Remove the build cache", ActionAt: at("2026-12-23T11:00:01Z"),
 			Tokens: 320, LastEvent: at("2026-12-23T11:00:09.1Z"),
+			Model: "gemini-2.5-flash", Context: 300, Usage: Usage{Input: 300, Output: 20},
+			Started: at("2026-12-23T11:00:00Z"), Turns: 1,
 		}},
 		{"interrupted.jsonl", Session{
 			Goal: "now translate it to French", GoalAt: at("2026-12-23T12:01:00Z"),
 			LastText: "The README covers install and usage.", LastTextAt: at("2026-12-23T12:00:02Z"),
 			TurnEnded: true, Tokens: 230, LastEvent: at("2026-12-23T12:01:04Z"),
+			Model: "gemini-2.5-flash", Context: 200, Usage: Usage{Input: 200, Output: 30},
+			Started: at("2026-12-23T12:00:00Z"), Turns: 2, Waited: 58 * time.Second,
 		}},
+		// The summary lands in front of the kept turn, so the reply after it sets the context.
 		{"compressed.jsonl", Session{
-			Goal: "list the open TODOs", GoalAt: at("2026-12-23T13:00:01Z"),
-			LastText: "There are three TODOs.", LastTextAt: at("2026-12-23T13:00:03Z"),
-			TurnEnded: true, Tokens: 110, LastEvent: at("2026-12-23T13:02:00.1Z"),
+			Goal: "mark them done", GoalAt: at("2026-12-23T13:03:00Z"),
+			LastText: "Marked all three done.", LastTextAt: at("2026-12-23T13:03:02Z"),
+			TurnEnded: true, Tokens: 445, LastEvent: at("2026-12-23T13:03:02.1Z"),
+			Model: "gemini-2.5-flash", Context: 300, Usage: Usage{Input: 200, Output: 45, CacheRead: 200, Reasoning: 15},
+			Compactions: 1, CompactedAt: at("2026-12-23T13:02:00Z"),
+			Started: at("2026-12-23T13:00:01Z"), Turns: 2, Waited: 2*time.Minute + 57*time.Second,
 		}},
 		{"legacy.json", Session{
 			Goal: "bump the go version", GoalAt: at("2026-12-23T14:00:00Z"),
 			LastText: "Updating go.mod.", LastTextAt: at("2026-12-23T14:00:02Z"),
 			Action: "WriteFile · /work/demo/go.mod", ActionAt: at("2026-12-23T14:00:02Z"),
 			Pending: []string{"WriteFile"}, PendingAt: at("2026-12-23T14:00:02Z"),
-			Tokens: 175, LastEvent: at("2026-12-23T14:00:04Z"),
+			Tokens: 275, LastEvent: at("2026-12-23T14:00:04Z"),
+			Model: "gemini-2.5-pro", Context: 150, Usage: Usage{Input: 180, Output: 45, CacheRead: 50, Reasoning: 5},
+			Started: at("2026-12-23T14:00:00Z"), Turns: 1, Files: []string{"/work/demo/go.sum"},
 		}},
 	}
 	for _, c := range cases {
@@ -262,6 +276,36 @@ func TestGeminiTailerIncremental(t *testing.T) {
 	}
 	if s := step([]byte(strings.Join(lines[:4], ""))); s.Action != "" || s.Tokens != 0 || s.Phases != nil || s.Goal != "add a retry to the weather fetcher" {
 		t.Fatalf("after rewrite: %+v", s)
+	}
+}
+
+// Right after a compaction the context is unknown until the next reply; appending that reply
+// counts the compaction once.
+func TestGeminiTailerCompaction(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "gemini", "compressed.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cut := strings.Index(string(data), `{"id":"u-3"`)
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	tl := newGeminiTailer(path)
+	for _, c := range []struct {
+		content     []byte
+		context     int64
+		compactions int
+	}{
+		{data[:cut], 0, 1},
+		{data, 300, 1},
+	} {
+		if err := os.WriteFile(path, c.content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := tl.update(); err != nil {
+			t.Fatal(err)
+		}
+		if s := tl.snapshot(); s.Context != c.context || s.Compactions != c.compactions {
+			t.Fatalf("%d bytes: context=%d compactions=%d, want %d %d", len(c.content), s.Context, s.Compactions, c.context, c.compactions)
+		}
 	}
 }
 
