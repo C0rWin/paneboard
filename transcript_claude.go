@@ -19,6 +19,8 @@ type claudeTailer struct {
 	todos   []Task
 	tasks   []claudeTask
 	jobs    []claudeJob
+	msgID   string // the latest response, whose usage its streamed lines repeat
+	msgUse  Usage
 	s       Session
 }
 
@@ -58,7 +60,20 @@ var (
 	// Lines that build the todo/task list, read from the whole file.
 	keysClaudePlan = [][]byte{[]byte(`"name":"TodoWrite"`), []byte(`"name":"TaskCreate"`), []byte(`"name":"TaskUpdate"`),
 		[]byte(`"toolUseResult":{"task":`), []byte(`"toolUseResult":{"tasks":`)}
+	// Lines that feed whole-session stats: responses, compactions, turn ends and prompts.
+	keysClaudeStats = [][]byte{[]byte(`"usage":`), []byte(`"compact_boundary"`), []byte(`"turn_duration"`)}
+	keyClaudeUser   = []byte(`"type":"user"`)
+	keyClaudeResult = []byte(`"tool_use_id"`)
 )
+
+// claudeStatLine says whether a line before the read window still counts toward session
+// stats; tool results, the bulk of a transcript, never do and name tool_use_id early.
+func claudeStatLine(line []byte) bool {
+	if bytes.Contains(line, keyClaudeResult) {
+		return false
+	}
+	return bytes.Contains(line, keyClaudeUser) || containsAny(line, keysClaudeStats)
+}
 
 type claudeBlock struct {
 	Type      string          `json:"type"`
@@ -81,11 +96,24 @@ type claudeLine struct {
 	Origin           *struct {
 		Kind string `json:"kind"`
 	} `json:"origin"`
-	Message struct {
-		Content    json.RawMessage `json:"content"`
-		StopReason string          `json:"stop_reason"`
-	} `json:"message"`
+	Message       claudeMessage   `json:"message"`
 	ToolUseResult json.RawMessage `json:"toolUseResult"`
+}
+
+type claudeMessage struct {
+	ID         string          `json:"id"`
+	Model      string          `json:"model"`
+	Content    json.RawMessage `json:"content"`
+	StopReason string          `json:"stop_reason"`
+	Usage      *struct {
+		Input      int64 `json:"input_tokens"`
+		Output     int64 `json:"output_tokens"`
+		CacheWrite int64 `json:"cache_creation_input_tokens"`
+		CacheRead  int64 `json:"cache_read_input_tokens"`
+		Details    *struct {
+			Thinking int64 `json:"thinking_tokens"`
+		} `json:"output_tokens_details"`
+	} `json:"usage"`
 }
 
 func (t *claudeTailer) handle(line []byte, inWindow bool) {
@@ -107,7 +135,7 @@ func (t *claudeTailer) handle(line []byte, inWindow bool) {
 		return
 	case bytes.HasPrefix(line, pfxClaudeMeta):
 		return
-	case !inWindow && !claudeContainsAny(line, keysClaudePlan):
+	case !inWindow && !claudeStatLine(line) && !containsAny(line, keysClaudePlan):
 		return
 	}
 	var l claudeLine
@@ -123,13 +151,44 @@ func (t *claudeTailer) handle(line []byte, inWindow bool) {
 	case "assistant":
 		t.assistant(&l, inWindow)
 	case "system":
-		if l.Subtype == "turn_duration" {
+		switch l.Subtype {
+		case "turn_duration":
 			t.endTurn(l.Timestamp)
+		case "compact_boundary":
+			t.s.compacted(l.Timestamp)
 		}
 	}
 }
 
-func claudeContainsAny(line []byte, keys [][]byte) bool {
+// usage counts a response once: Claude Code writes one line per content block, each
+// repeating the response's usage, so only growth over the previous line adds up.
+func (t *claudeTailer) usage(m *claudeMessage) {
+	if m.Usage == nil || m.Model == "<synthetic>" {
+		return
+	}
+	u := Usage{Input: m.Usage.Input, Output: m.Usage.Output, CacheRead: m.Usage.CacheRead, CacheWrite: m.Usage.CacheWrite}
+	if m.Usage.Details != nil {
+		u.Reasoning = m.Usage.Details.Thinking
+	}
+	var prev Usage
+	if m.ID != "" && m.ID == t.msgID {
+		prev = t.msgUse
+		u = Usage{max(u.Input, prev.Input), max(u.Output, prev.Output), max(u.CacheRead, prev.CacheRead),
+			max(u.CacheWrite, prev.CacheWrite), max(u.Reasoning, prev.Reasoning)}
+	}
+	t.msgID, t.msgUse = m.ID, u
+	t.s.addUsage(Usage{u.Input - prev.Input, u.Output - prev.Output, u.CacheRead - prev.CacheRead,
+		u.CacheWrite - prev.CacheWrite, u.Reasoning - prev.Reasoning}, m.Model)
+	if ctx := u.Input + u.CacheRead + u.CacheWrite; ctx > 0 {
+		t.s.Context = ctx
+	}
+	// Model ids do not name the 1M-context variant; a prompt past the table's window does.
+	if w := contextWindow(t.s.Model); w > 0 && t.s.Context > w && t.s.ContextMax < 1_000_000 {
+		t.s.ContextMax = 1_000_000
+	}
+}
+
+func containsAny(line []byte, keys [][]byte) bool {
 	for _, k := range keys {
 		if bytes.Contains(line, k) {
 			return true
@@ -173,9 +232,6 @@ func (t *claudeTailer) user(l *claudeLine, inWindow bool) {
 		}
 		text = b.String()
 	}
-	if !inWindow {
-		return
-	}
 	text = strings.TrimSpace(text)
 	switch {
 	case text == "":
@@ -184,13 +240,16 @@ func (t *claudeTailer) user(l *claudeLine, inWindow bool) {
 		t.endTurn(l.Timestamp)
 		return
 	case l.Origin != nil && l.Origin.Kind == "task-notification":
-		t.notification(text, l.Timestamp)
+		if inWindow {
+			t.notification(text, l.Timestamp)
+		}
 		return
 	case l.Origin != nil && l.Origin.Kind != "human":
 		// Peer messages and auto-continuations are not the user's request.
 		return
 	}
 	if goal := claudeGoal(text, l.Origin != nil); goal != "" {
+		t.s.prompt(l.Timestamp)
 		t.s.Goal, t.s.GoalAt = goal, l.Timestamp
 		t.s.TurnEnded, t.s.ErrStreak = false, 0
 	}
@@ -219,25 +278,24 @@ func tagText(s, tag string) string {
 	return strings.TrimSpace(body)
 }
 
-// assistant handles one content block per line; outside the read window only task tools count.
+// assistant handles one content block per line; outside the read window tools only feed the
+// plan and the edited files.
 func (t *claudeTailer) assistant(l *claudeLine, inWindow bool) {
+	t.usage(&l.Message)
 	var blocks []claudeBlock
 	_ = json.Unmarshal(l.Message.Content, &blocks)
 	ts := l.Timestamp
 	call := false
 	for _, b := range blocks {
-		switch {
-		case b.Type == "tool_use":
+		switch b.Type {
+		case "tool_use":
 			call = true
 			t.toolUse(b, ts, inWindow)
-		case b.Type == "text" && inWindow:
+		case "text":
 			if s := strings.TrimSpace(b.Text); s != "" {
 				t.s.LastText, t.s.LastTextAt = s, ts
 			}
 		}
-	}
-	if !inWindow {
-		return
 	}
 	if call || l.Message.StopReason == "tool_use" {
 		t.s.TurnEnded = false
@@ -250,6 +308,7 @@ type claudeInput struct {
 	Description string `json:"description"`
 	Command     string `json:"command"`
 	FilePath    string `json:"file_path"`
+	Notebook    string `json:"notebook_path"`
 	Pattern     string `json:"pattern"`
 	Query       string `json:"query"`
 	URL         string `json:"url"`
@@ -278,6 +337,8 @@ func (t *claudeTailer) toolUse(b claudeBlock, ts time.Time, inWindow bool) {
 		t.calls[b.ID] = claudeCall{b.Name, in.Subject}
 	case "TaskUpdate":
 		t.updateTask(in.TaskID, in.Status, in.Subject)
+	case "Edit", "Write", "MultiEdit", "NotebookEdit":
+		t.s.edited(firstNonEmpty(in.FilePath, in.Notebook))
 	}
 	if !inWindow {
 		return
@@ -584,6 +645,7 @@ func (t *claudeTailer) snapshot() *Session {
 		s.Jobs = nil
 	}
 	s.Phases = append([]Phase(nil), s.Phases...)
+	s.Files = append([]string(nil), s.Files...)
 	s.Goal = clip(s.Goal, 600)
 	s.LastText = clip(s.LastText, 2000)
 	return &s

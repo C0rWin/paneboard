@@ -156,21 +156,26 @@ func TestClaudeTailer(t *testing.T) {
 			Phases: []Phase{{Name: "Todos", Tasks: []Task{
 				{"Read the fetcher", "completed"}, {"Add retry loop", "in_progress"}, {"Run tests", "pending"}}}},
 			Cost: 2, LastEvent: at("2026-12-23T09:00:14Z"),
+			Model: "claude-opus-5-5", Context: 10, Usage: Usage{Input: 40, Output: 80},
+			Started: at("2026-12-23T09:00:00Z"), Turns: 1,
 		}},
 		{"ended.jsonl", Session{
 			Goal: "rename the config flag", GoalAt: at("2026-12-23T10:00:00Z"),
 			LastText: "Renamed `--cfg` to `--config`.\n\n**DONE:** flag renamed", LastTextAt: at("2026-12-23T10:00:06Z"),
 			TurnEnded: true, Action: "Edit · /work/demo/config.go", ActionAt: at("2026-12-23T10:00:03Z"),
 			LastEvent: at("2026-12-23T10:00:06.5Z"),
+			Started:   at("2026-12-23T10:00:00Z"), Turns: 1, Files: []string{"/work/demo/config.go"},
 		}},
 		{"interrupted.jsonl", Session{
 			Goal: "delete the build cache", GoalAt: at("2026-12-23T11:00:00Z"),
 			TurnEnded: true, Action: "Bash · Remove the build cache", ActionAt: at("2026-12-23T11:00:02Z"),
 			ErrStreak: 1, LastEvent: at("2026-12-23T11:00:20Z"),
+			Started: at("2026-12-23T11:00:00Z"), Turns: 1,
 		}},
 		{"commands.jsonl", Session{
 			Goal: "/review:pr 42 --strict", GoalAt: at("2026-12-23T12:00:03Z"),
 			LastEvent: at("2026-12-23T12:00:05Z"),
+			Started:   at("2026-12-23T12:00:00Z"), Turns: 2,
 		}},
 	}
 	for _, c := range cases {
@@ -275,6 +280,75 @@ func claudeFixture(t *testing.T, name string) *Session {
 		t.Fatal(err)
 	}
 	return tl.snapshot()
+}
+
+// Streamed lines of one response repeat its usage; tool results, meta lines, the compact
+// summary and sidechain lines are not prompts or usage.
+func TestClaudeSessionStats(t *testing.T) {
+	at := func(sec int) time.Time { return time.Date(2026, 12, 23, 13, 0, sec, 0, time.UTC) }
+	type stats struct {
+		Model       string
+		Context     int64
+		ContextMax  int64
+		Usage       Usage
+		Compactions int
+		CompactedAt time.Time
+		Started     time.Time
+		Turns       int
+		Waited      time.Duration
+		Files       []string
+	}
+	want := stats{
+		Model: "claude-opus-5-5", Context: 4005,
+		Usage:       Usage{Input: 13, Output: 400, CacheRead: 36300, CacheWrite: 5650, Reasoning: 25},
+		Compactions: 1, CompactedAt: at(90), Started: at(0), Turns: 2, Waited: time.Minute,
+		Files: []string{"/work/cache/lru_test.go", "/work/cache/lru.go", "/work/notes/bench.ipynb"},
+	}
+	check := func(t *testing.T, s *Session) {
+		t.Helper()
+		got := stats{s.Model, s.Context, s.ContextMax, s.Usage, s.Compactions, s.CompactedAt, s.Started, s.Turns, s.Waited, s.Files}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("got  %+v\nwant %+v", got, want)
+		}
+		if s.ContextWindow() != 200_000 {
+			t.Fatalf("window %d, want 200000", s.ContextWindow())
+		}
+	}
+	t.Run("in window", func(t *testing.T) { check(t, claudeFixture(t, "stats.jsonl")) })
+	// The same lines followed by more than the read window of tool output still count.
+	t.Run("before window", func(t *testing.T) {
+		data, err := os.ReadFile(filepath.Join("testdata", "claude", "stats.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pad := `{"parentUuid":"m7","isSidechain":false,"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_pad","type":"tool_result","content":"` +
+			strings.Repeat("x", 1<<20) + `"}]},"uuid":"pad","timestamp":"2026-12-23T13:02:00.000Z"}` + "\n"
+		path := filepath.Join(t.TempDir(), "s.jsonl")
+		if err := os.WriteFile(path, append(data, strings.Repeat(pad, fullWindow>>20+1)...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		tl := newClaudeTailer(path)
+		if err := tl.update(); err != nil {
+			t.Fatal(err)
+		}
+		check(t, tl.snapshot())
+	})
+}
+
+// Model ids do not tell the 1M-context variant; a prompt larger than 200k does.
+func TestClaudeLongContext(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	line := `{"parentUuid":"u1","isSidechain":false,"message":{"model":"claude-opus-5-5","id":"msg_x","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":4,"cache_creation_input_tokens":6000,"cache_read_input_tokens":250000,"output_tokens":12}},"type":"assistant","uuid":"m1","timestamp":"2026-12-23T14:00:00.000Z"}` + "\n"
+	if err := os.WriteFile(path, []byte(line), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tl := newClaudeTailer(path)
+	if err := tl.update(); err != nil {
+		t.Fatal(err)
+	}
+	if s := tl.snapshot(); s.Context != 256_004 || s.ContextWindow() != 1_000_000 {
+		t.Fatalf("context %d of %d, want 256004 of 1000000", s.Context, s.ContextWindow())
+	}
 }
 
 func TestClaudeTaskPhases(t *testing.T) {

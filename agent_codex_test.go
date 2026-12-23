@@ -289,6 +289,64 @@ func TestCodexTailer(t *testing.T) {
 	})
 }
 
+// Usage comes from each request's last_token_usage with cached input split off; repeated
+// totals add nothing, and a prompt recorded as both event and item counts once.
+func TestCodexSessionStats(t *testing.T) {
+	at := func(min, sec, ms int) time.Time { return time.Date(2026, 12, 23, 10, min, sec, ms*1e6, time.UTC) }
+	limitsEqual := func(a, b []Limit) bool {
+		return slices.EqualFunc(a, b, func(x, y Limit) bool { return x.Name == y.Name && x.Used == y.Used && x.Resets.Equal(y.Resets) })
+	}
+	first := Usage{Input: 4000, CacheRead: 8000, Output: 300, Reasoning: 120}
+	firstLimits := []Limit{{"5h", 12.5, time.Unix(1798029000, 0)}, {"week", 40, at(0, 6, 100).Add(24 * time.Hour)}}
+	files := []string{"cmd/main.go", "cmd/retry.go", "old/name.go", "new/name.go", "legacy/retry_test.go"}
+	check := func(t *testing.T, stop int, s *Session) {
+		t.Helper()
+		switch stop {
+		case 12:
+			if s.Usage != first || s.Context != 12000 || s.Tokens != 12300 || s.Turns != 1 || !s.Started.Equal(at(0, 1, 500)) ||
+				!limitsEqual(s.Limits, firstLimits) || !slices.Equal(s.Files, files) {
+				t.Errorf("after 12 lines: usage %+v context %d tokens %d turns %d started %v limits %+v files %v",
+					s.Usage, s.Context, s.Tokens, s.Turns, s.Started, s.Limits, s.Files)
+			}
+		case 21:
+			want := Usage{Input: 9000, CacheRead: 18000, Output: 500, Reasoning: 150}
+			limits := []Limit{{"5h", 14, time.Unix(1798029000, 0)}, {"week", 41, time.Unix(1798500000, 0)}}
+			if s.Model != "gpt-6-sol" || s.Usage != want || s.Tokens != 27500 || s.Context != 3000 || s.ContextWindow() != 258400 ||
+				s.Compactions != 1 || !s.CompactedAt.Equal(at(1, 20, 0)) || s.Turns != 2 || s.Waited != time.Minute ||
+				!limitsEqual(s.Limits, limits) || !slices.Equal(s.Files, files) {
+				t.Errorf("whole file: %+v", s)
+			}
+		}
+	}
+	codexReplay(t, "stats.jsonl", []int{12, 21}, func(stop int, s *Session) { check(t, stop, s) })
+	// Followed by more than the read window of tool output, the same lines still count.
+	t.Run("before window", func(t *testing.T) {
+		data, err := os.ReadFile("testdata/codex/stats.jsonl")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pad := `{"timestamp":"2026-12-23T10:02:00.000Z","ordinal":30,"type":"token_usage_record","payload":{"thread_id":"th","note":"` +
+			strings.Repeat("x", 1<<20) + `"}}` + "\n"
+		path := filepath.Join(t.TempDir(), "rollout.jsonl")
+		if err := os.WriteFile(path, append(data, strings.Repeat(pad, fullWindow>>20+1)...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		tl := newCodexTailer(path)
+		if err := tl.update(); err != nil {
+			t.Fatal(err)
+		}
+		check(t, 21, tl.snapshot())
+	})
+}
+
+func TestCodexLimitName(t *testing.T) {
+	for minutes, want := range map[int64]string{300: "5h", 10080: "week", 120: "2h", 45: "45m"} {
+		if got := (&codexLimit{Minutes: minutes}).limit(time.Time{}).Name; got != want {
+			t.Errorf("%d minutes: got %q, want %q", minutes, got, want)
+		}
+	}
+}
+
 func codexPhasesEqual(a, b []Phase) bool {
 	return slices.EqualFunc(a, b, func(x, y Phase) bool { return x.Name == y.Name && slices.Equal(x.Tasks, y.Tasks) })
 }

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,6 +34,10 @@ type codexTailer struct {
 	subs    map[string]*codexSub // by rollout path without .zst
 	notSub  map[string]bool
 	scanAt  time.Time
+	total   int64 // thread token total of the last token_count, to skip repeats
+	asked   string
+	askedAt time.Time
+	idle    bool // task_started opened a turn after a finished one; its prompt is still to come
 	s       Session
 }
 
@@ -220,12 +225,37 @@ func (t *codexTailer) cell(c codexCall, out string, ts time.Time) {
 
 var codexCellRe = regexp.MustCompile(`^\s*Script running with cell ID (\S+)`)
 
+const codexPatchBegin = "*** Begin Patch"
+
 var (
 	codexKeyType      = []byte(`"type":"`)
 	codexKeyPlan      = []byte(`update_plan`)
+	codexKeyPatch     = []byte(codexPatchBegin)
 	codexKeyUserItem  = []byte(`"UserMessage"`)
-	codexKeyUserEvent = []byte(`"user_message"`)
+	codexKeyAssistant = []byte(`"role":"assistant"`)
 )
+
+// codexEarly picks the lines before the tail window that still matter: the plan, prompts,
+// edits and what feeds session stats. The payload's own type follows the record's.
+func codexEarly(line []byte) bool {
+	_, rest, _ := bytes.Cut(line, codexKeyType)
+	_, rest, _ = bytes.Cut(rest, codexKeyType)
+	end := bytes.IndexByte(rest, '"')
+	if end < 0 {
+		return false
+	}
+	switch string(rest[:end]) {
+	case "token_count", "context_compacted", "task_started", "task_complete", "turn_aborted", "user_message":
+		return true
+	case "item_completed":
+		return bytes.Contains(rest, codexKeyUserItem)
+	case "message":
+		return bytes.Contains(rest, codexKeyAssistant)
+	case "function_call", "custom_tool_call", "local_shell_call":
+		return bytes.Contains(rest, codexKeyPlan) || bytes.Contains(rest, codexKeyPatch)
+	}
+	return false
+}
 
 type codexText struct {
 	Type string `json:"type"`
@@ -248,11 +278,57 @@ type codexLine struct {
 			Content []codexText `json:"content"`
 		} `json:"item"`
 		Info *struct {
-			Total struct {
-				Tokens int64 `json:"total_tokens"`
-			} `json:"total_token_usage"`
+			Total  codexTokens `json:"total_token_usage"`
+			Last   codexTokens `json:"last_token_usage"`
+			Window int64       `json:"model_context_window"`
 		} `json:"info"`
+		RateLimits *struct {
+			Primary   *codexLimit `json:"primary"`
+			Secondary *codexLimit `json:"secondary"`
+		} `json:"rate_limits"`
 	} `json:"payload"`
+}
+
+// codexTokens is OpenAI-style: input_tokens includes the cached ones.
+type codexTokens struct {
+	Input     int64 `json:"input_tokens"`
+	Cached    int64 `json:"cached_input_tokens"`
+	Output    int64 `json:"output_tokens"`
+	Reasoning int64 `json:"reasoning_output_tokens"`
+	Tokens    int64 `json:"total_tokens"`
+}
+
+type codexLimit struct {
+	Used     float64 `json:"used_percent"`
+	Minutes  int64   `json:"window_minutes"`
+	ResetsAt int64   `json:"resets_at"`
+	ResetsIn int64   `json:"resets_in_seconds"`
+}
+
+func (c codexTokens) usage() Usage {
+	return Usage{Input: max(c.Input-c.Cached, 0), CacheRead: c.Cached, Output: c.Output, Reasoning: c.Reasoning}
+}
+
+// limit names a window by its length; resets_in_seconds counts from the event's time.
+func (c *codexLimit) limit(ts time.Time) Limit {
+	l := Limit{Used: c.Used}
+	switch {
+	case c.Minutes == 300:
+		l.Name = "5h"
+	case c.Minutes == 10080:
+		l.Name = "week"
+	case c.Minutes%60 == 0:
+		l.Name = strconv.FormatInt(c.Minutes/60, 10) + "h"
+	default:
+		l.Name = strconv.FormatInt(c.Minutes, 10) + "m"
+	}
+	switch {
+	case c.ResetsAt > 0:
+		l.Resets = time.Unix(c.ResetsAt, 0)
+	case c.ResetsIn > 0 && !ts.IsZero():
+		l.Resets = ts.Add(time.Duration(c.ResetsIn) * time.Second)
+	}
+	return l
 }
 
 // codexTopType is the record's "type"; it follows only timestamp and ordinal, so it is the first one.
@@ -275,18 +351,33 @@ func (t *codexTailer) handle(line []byte, inWindow bool) {
 		t.s.LastEvent = ts
 	}
 	typ := codexTopType(line)
-	if typ == "session_meta" && t.id == "" {
-		var m codexMeta
-		if json.Unmarshal(line, &m) == nil {
-			t.id, t.created = m.Payload.ID, m.Payload.Timestamp
+	switch typ {
+	case "session_meta":
+		if t.id == "" {
+			var m codexMeta
+			if json.Unmarshal(line, &m) == nil {
+				t.id, t.created = m.Payload.ID, m.Payload.Timestamp
+			}
 		}
 		return
-	}
-	if typ != "response_item" && typ != "event_msg" {
+	case "turn_context":
+		var c struct {
+			Payload struct {
+				Model string `json:"model"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal(line, &c) == nil && c.Payload.Model != "" {
+			t.s.Model = c.Payload.Model
+		}
+		return
+	case "compacted":
+		t.s.compacted(ts)
+		return
+	case "response_item", "event_msg":
+	default:
 		return
 	}
-	// Before the tail window only the plan and the last request matter.
-	if !inWindow && !bytes.Contains(line, codexKeyPlan) && !bytes.Contains(line, codexKeyUserItem) && !bytes.Contains(line, codexKeyUserEvent) {
+	if !inWindow && !codexEarly(line) {
 		return
 	}
 	var l codexLine
@@ -298,15 +389,18 @@ func (t *codexTailer) handle(line []byte, inWindow bool) {
 	if typ == "event_msg" {
 		switch p.Type {
 		case "task_started":
+			t.idle = t.s.TurnEnded
 			t.s.TurnEnded = false
 		case "task_complete", "turn_aborted":
 			t.s.TurnEnded = true
 			clear(t.pending)
 			clear(t.calls)
 		case "token_count":
-			// Cumulative for the thread; rate-limit-only events carry no info.
-			if p.Info != nil {
-				t.s.Tokens = p.Info.Total.Tokens
+			t.tokens(&l, ts)
+		case "context_compacted":
+			// Rollouts that also write a compacted record have already counted this one.
+			if ts.Sub(t.s.CompactedAt) > time.Minute {
+				t.s.compacted(ts)
 			}
 		case "user_message":
 			t.goal(p.Message, ts)
@@ -322,6 +416,7 @@ func (t *codexTailer) handle(line []byte, inWindow bool) {
 		if p.Role == "assistant" {
 			if s := codexJoin(p.Content); s != "" {
 				t.s.LastText, t.s.LastTextAt = s, ts
+				t.idle = false
 			}
 		}
 	case "function_call", "custom_tool_call", "local_shell_call":
@@ -332,12 +427,20 @@ func (t *codexTailer) handle(line []byte, inWindow bool) {
 		if name == "" {
 			name = "shell"
 		}
-		intent := codexIntent(args)
-		t.pending[p.CallID] = pendingCall{name, ts}
-		t.s.Action, t.s.ActionAt = name+" · "+intent, ts
 		if ph := codexCallPlan(name, args); ph != nil {
 			t.s.Phases = ph
 		}
+		if strings.Contains(args, codexPatchBegin) {
+			for _, m := range codexPatchRe.FindAllStringSubmatch(args, -1) {
+				t.s.edited(m[1])
+			}
+		}
+		if !inWindow {
+			break
+		}
+		intent := codexIntent(args)
+		t.pending[p.CallID] = pendingCall{name, ts}
+		t.s.Action, t.s.ActionAt = name+" · "+intent, ts
 		switch name {
 		case "exec":
 			t.calls[p.CallID] = codexCall{intent: intent}
@@ -364,10 +467,45 @@ func (t *codexTailer) handle(line []byte, inWindow bool) {
 	}
 }
 
+// tokens reads a token_count event: thread totals, the last request's usage and context,
+// and the rate limits, which rate-limit-only events carry alone.
+func (t *codexTailer) tokens(l *codexLine, ts time.Time) {
+	p := &l.Payload
+	if i := p.Info; i != nil {
+		t.s.Tokens = i.Total.Tokens
+		if i.Window > 0 {
+			t.s.ContextMax = i.Window
+		}
+		// A repeated total re-reports the last request; after a compaction it carries the new context.
+		if i.Total.Tokens != t.total {
+			t.total = i.Total.Tokens
+			t.s.addUsage(i.Last.usage(), "")
+		} else if i.Last.Input > 0 {
+			t.s.Context = i.Last.Input
+		}
+	}
+	if r := p.RateLimits; r != nil && (r.Primary != nil || r.Secondary != nil) {
+		var ls []Limit
+		for _, c := range []*codexLimit{r.Primary, r.Secondary} {
+			if c != nil {
+				ls = append(ls, c.limit(ts))
+			}
+		}
+		t.s.Limits = ls
+	}
+}
+
+// goal takes a user prompt; some rollouts record one prompt both as an event and an item.
 func (t *codexTailer) goal(text string, ts time.Time) {
 	if text = strings.TrimSpace(text); text == "" {
 		return
 	}
+	if text != t.asked || ts.Sub(t.askedAt).Abs() > 5*time.Second {
+		// The prompt lands after task_started, which already reopened the turn.
+		t.s.TurnEnded = t.s.TurnEnded || t.idle
+		t.s.prompt(ts)
+	}
+	t.asked, t.askedAt, t.idle = text, ts, false
 	t.s.Goal, t.s.GoalAt = text, ts
 	t.s.TurnEnded, t.s.ErrStreak = false, 0
 }
@@ -406,9 +544,10 @@ func codexFailed(out string) bool {
 
 var (
 	// Matches JSON ("step": "…") and JS object literals (step: "…") alike.
-	codexPlanRe  = regexp.MustCompile(`"?step"?\s*:\s*("(?:[^"\\]|\\.)*")\s*,\s*"?status"?\s*:\s*"(\w+)"`)
-	codexCmdRe   = regexp.MustCompile(`"?\bcmd"?\s*:\s*("(?:[^"\\]|\\.)*")`)
-	codexPatchRe = regexp.MustCompile(`\*\*\* (?:Update|Add|Delete) File: (\S+)`)
+	codexPlanRe = regexp.MustCompile(`"?step"?\s*:\s*("(?:[^"\\]|\\.)*")\s*,\s*"?status"?\s*:\s*"(\w+)"`)
+	codexCmdRe  = regexp.MustCompile(`"?\bcmd"?\s*:\s*("(?:[^"\\]|\\.)*")`)
+	// A patch may sit in a JSON or JS string, so a path also ends at an escaped newline or a quote.
+	codexPatchRe = regexp.MustCompile(`\*\*\* (?:Update File|Add File|Delete File|Move to): ([^\n"]+?)\s*(?:\\n|\n|"|$)`)
 	codexSpaceRe = regexp.MustCompile(`\s+`)
 )
 
@@ -496,6 +635,7 @@ func (t *codexTailer) snapshot() *Session {
 	if len(calls) > 0 {
 		s.PendingAt = calls[0].at
 	}
+	s.Files = append([]string(nil), s.Files...)
 	s.Goal = clip(s.Goal, 600)
 	s.LastText = clip(s.LastText, 2000)
 	return &s
