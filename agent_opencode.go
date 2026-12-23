@@ -116,9 +116,13 @@ func (opencodeAdapter) NewTailer(path string) Tailer { return newOpencodeTailer(
 // sqliteJSON runs a read-only query with the sqlite3 CLI (no cgo, no driver in go.mod) and
 // decodes its JSON rows into v; an empty result leaves v untouched.
 func sqliteJSON(db, query string, v any) error {
+	bin, err := lookTool("sqlite3")
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "sqlite3", "-readonly", "-json", db, query).Output()
+	out, err := exec.CommandContext(ctx, bin, "-readonly", "-json", db, query).Output()
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
 			return fmt.Errorf("sqlite3: %s", bytes.TrimSpace(ee.Stderr))

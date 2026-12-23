@@ -178,6 +178,9 @@ func lastClient() (string, int, error) {
 
 // focusKitty raises the kitty window that hosts the tmux client, via kitty remote control.
 func focusKitty(clientPID int) {
+	if !toolOn("kitten") {
+		return
+	}
 	socks, _ := filepath.Glob("/tmp/kitty-*")
 	sort.Strings(socks)
 	for _, s := range socks {

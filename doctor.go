@@ -36,9 +36,15 @@ func doctor() error {
 	check(err == nil && tmuxAtLeast(ver, 3, 2), "tmux 3.2+ (popups): "+firstNonEmpty(ver, "not found"), "install tmux 3.2 or newer")
 	_, err = tmux("list-panes", "-a")
 	check(err == nil, "tmux server reachable", "start tmux, then run paneboard inside it")
-	_, err = exec.LookPath("lsof")
-	check(err == nil, "lsof available (finds open transcripts)", "install lsof")
-	check(loadConfig() == nil, "config "+configPath(), "fix the TOML syntax or remove the file")
+	hint := ""
+	cfgErr := loadConfig()
+	if cfgErr != nil {
+		hint = strings.TrimPrefix(cfgErr.Error(), configPath()+": ")
+	}
+	check(cfgErr == nil, "config "+configPath(), hint)
+	fmt.Println()
+	failed += doctorTools()
+	fmt.Println()
 
 	ensureDaemon()
 	time.Sleep(3 * tickEvery)

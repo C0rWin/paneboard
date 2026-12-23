@@ -39,6 +39,9 @@ type Config struct {
 		Name   string            `toml:"name"`   // auto, dark or light
 		Colors map[string]string `toml:"colors"` // overrides by role, e.g. stuck = "#ff0000"
 	} `toml:"theme"`
+	Tools struct {
+		Disabled []string `toml:"disabled"` // optional programs never to run, e.g. ["gh"]
+	} `toml:"tools"`
 }
 
 type duration struct{ time.Duration }
@@ -79,6 +82,9 @@ func loadConfig() error {
 	c := defaultConfig()
 	_, err := toml.DecodeFile(configPath(), &c)
 	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("%s: %w", configPath(), err)
+	}
+	if err := checkTools(c.Tools.Disabled); err != nil {
 		return fmt.Errorf("%s: %w", configPath(), err)
 	}
 	cfg = c

@@ -85,7 +85,7 @@ type prEntry struct {
 }
 
 func newGitCache() *gitCache {
-	_, err := exec.LookPath("gh")
+	_, err := lookTool("gh")
 	return &gitCache{
 		run:   runCmd,
 		gh:    err == nil,

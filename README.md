@@ -44,7 +44,7 @@ It needs no setup inside the agents: no hooks, no plugins, no wrapper you have t
 | [opencode](https://opencode.ai) 2.x | database + screen | `todowrite` | ✓ | $ | ✓ |
 | [Gemini CLI](https://github.com/google-gemini/gemini-cli) | title + transcript + screen | `write_todos` | — | tokens | ✓ |
 
-Reply works for all of them. "Screen" means the visible pane text is checked for approval dialogs and question forms, which only reach a transcript after you answer them. opencode needs the `sqlite3` command-line tool to read its database.
+Reply works for all of them. "Screen" means the visible pane text is checked for approval dialogs and question forms, which only reach a transcript after you answer them. opencode needs the `sqlite3` command-line tool to read its database (see [Requirements](#requirements)).
 
 Any other program in a pane still shows up with a live preview and is covered by search. Adding an agent means one file implementing the `Adapter` interface in [agent.go](agent.go); see [agent_omp.go](agent_omp.go) for a complete example.
 
@@ -79,6 +79,32 @@ paneboard doctor
 
 Want to look around first? `paneboard demo` runs the dashboard on made-up sessions, no tmux needed.
 
+## Requirements
+
+paneboard is one binary. These are the programs it runs:
+
+| Program | Needed for | | Install |
+|---|---|---|---|
+| `tmux` 3.2+ | the panes it watches, the popup | required | `brew install tmux` / `apt install tmux` |
+| `ps`, `lsof` | finding the agent under each pane and the transcript it has open | required | part of macOS; `apt install lsof` |
+| `git` | branch, commits and changes per session, `d` diff, `R` review | optional | `brew install git` / `apt install git` |
+| `gh` | pull request, checks and review comments of the branch | optional, network | `brew install gh`, then `gh auth login` |
+| [`tuicr`](https://tuicr.dev/) | `R`: side-by-side review, comments go back to the agent | optional | `brew install tuicr` |
+| `sqlite3` | opencode sessions | optional | part of macOS; `apt install sqlite3` |
+| `terminal-notifier` | macOS notifications that jump to the pane when clicked | optional | `brew install terminal-notifier` |
+| `osascript` | plain macOS notifications without terminal-notifier | optional | part of macOS |
+| `notify-send` | Linux notifications | optional | `apt install libnotify-bin` |
+| `kitten` | raising the kitty window when jumping to a pane (with `open` on macOS) | optional | comes with kitty |
+
+A missing optional program only turns its feature off. To keep paneboard from running one even when it is installed, list it in the config:
+
+```toml
+[tools]
+disabled = ["gh", "tuicr"]
+```
+
+The feature then says why it is off (`R` shows "review is off: tuicr is disabled in …"). Required programs cannot be disabled, and an unknown name is a config error. `paneboard doctor` lists every program with its state: found, not installed or disabled.
+
 ## Keys
 
 | Key | Action |
@@ -90,7 +116,7 @@ Want to look around first? `paneboard demo` runs the dashboard on made-up sessio
 | `a` | mark seen: mute a waiting session until it changes |
 | `z` | snooze a session (`30m`, `2h`, minutes); `z` again wakes it |
 | `d` | the session's diff since it started; `d` or `esc` closes it |
-| `R` | review the session's changes in [tuicr](https://tuicr.dev/); your comments open in the reply composer for the agent (later rounds offer only what is new) |
+| `R` | review the session's changes in [tuicr](https://tuicr.dev/) (needs `git` and `tuicr`); your comments open in the reply composer for the agent, a long review goes to a file the agent reads. A session that edited several repositories or worktrees asks which one first; later rounds offer only what is new |
 | `/` | filter by task, request, reply, path or status |
 | `f` | search the scrollback of every pane |
 | `ctrl+u` `ctrl+d` | scroll the pane preview |
@@ -131,7 +157,12 @@ telegram_chat = ""    # your chat id
 name = "auto"         # auto, dark or light
 # colors = { stuck = "#ff5555", selection = "#44475a" }
 # roles: stuck need blocked turn working done idle accent dim fg selection badge-text
+
+[tools]
+disabled = []         # optional programs never to run, see Requirements
 ```
+
+The daemon picks up an edited config within a couple of seconds. A config with an error is not applied; `paneboard doctor` shows what is wrong with it.
 
 On macOS, install `terminal-notifier` and clicking a notification jumps to the pane. On Linux notifications go through `notify-send`.
 
@@ -150,7 +181,7 @@ flowchart LR
 
 The daemon starts on its own the first time `paneboard ui` or `paneboard status` runs, and it keeps itself to one instance. Transcripts are read incrementally, so a 30 MB session costs nothing after the first pass. Approval dialogs only reach a transcript after you answer them, so for those the daemon also looks at the pane's visible text.
 
-Everything stays on your machine. paneboard reads transcripts and pane contents; the only network traffic is `gh` asking GitHub about pull requests (turn it off with `[git] pr = false`) and the push targets you configure.
+Everything stays on your machine. paneboard reads transcripts and pane contents; the only network traffic is `gh` asking GitHub about pull requests (turn it off with `[tools] disabled = ["gh"]` or `[git] pr = false`) and the push targets you configure.
 
 ## Quick access from anywhere (kitty, optional)
 

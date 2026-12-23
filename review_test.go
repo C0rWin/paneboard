@@ -338,6 +338,7 @@ type reviewFake struct {
 	keys    []string
 }
 
+func (f *reviewFake) reviewReady() error                             { return nil }
 func (f *reviewFake) reviewHead(string, string) (string, int, error) { return f.head, f.commits, nil }
 func (f *reviewFake) repoState(dir string, _ time.Time) (*GitInfo, error) {
 	if g := f.repos[dir]; g != nil {
@@ -497,7 +498,7 @@ func TestReviewDemo(t *testing.T) {
 	m := &model{agentsOnly: true, be: newDemo(time.Now())}
 	m.reload()
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("R")})
-	if m.note != "review: tuicr does not run in the demo" {
+	if m.note != "review is off: tuicr does not run in the demo" {
 		t.Errorf("demo note = %q", m.note)
 	}
 }

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- `R` reviews a session's changes side by side in [tuicr](https://tuicr.dev/) and sends your comments back to the agent; later rounds offer only what came since.
+- Sessions started outside a repository, e.g. above a folder of worktrees, now get git details, diff and review from the repositories they edited.
+- A branch rebased onto or merged with the default branch during the session no longer counts the default branch's commits as the session's.
+- `[tools] disabled` keeps paneboard from running optional programs such as `gh` or `tuicr`; `paneboard doctor` lists every program it uses and its state. The README has a Requirements section.
+- The daemon applies an edited config on its own; a broken one is skipped and logged.
+- git is polled less often for idle and finished agents.
+
 ## 0.3.0
 
 - Session details for every agent: model, context fill with a warning near the limit, tokens by kind and cache hit rate, compactions, Codex rate limits, duration, prompts, cost per hour, time spent waiting for you, edited files.

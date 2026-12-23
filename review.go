@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -360,7 +359,14 @@ type reviewMsg struct {
 	err error
 }
 
-var errNoTuicr = errors.New("install tuicr: brew install tuicr")
+// reviewReady says why R cannot run, before anything is asked or read.
+func (liveBackend) reviewReady() error {
+	if _, err := lookTool("git"); err != nil {
+		return err
+	}
+	_, err := lookTool("tuicr")
+	return err
+}
 
 func (liveBackend) repoState(dir string, since time.Time) (*GitInfo, error) {
 	return repoState(dir, since)
@@ -384,9 +390,9 @@ func (liveBackend) reviewHead(dir, since string) (string, int, error) {
 }
 
 func (liveBackend) reviewCmd(dir string, args []string) (*exec.Cmd, error) {
-	bin, err := exec.LookPath("tuicr")
+	bin, err := lookTool("tuicr")
 	if err != nil {
-		return nil, errNoTuicr
+		return nil, err
 	}
 	// tuicr's default follows the macOS appearance, not the terminal it draws in.
 	appearance := "light"

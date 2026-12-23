@@ -25,6 +25,9 @@ func diffBase(g *GitInfo) string {
 // diff is the working tree against diffBase, so it holds both the session's commits and
 // what is still uncommitted.
 func (liveBackend) diff(p Pane) (string, error) {
+	if _, err := lookTool("git"); err != nil {
+		return "", err
+	}
 	dir, base := p.Path, diffBase(p.Git)
 	if p.Git != nil && p.Git.Root != "" {
 		dir = p.Git.Root

@@ -138,6 +138,7 @@ type backend interface {
 	canJump() bool
 	adapter(name string) Adapter
 	diff(p Pane) (string, error)
+	reviewReady() error
 	reviewHead(dir, since string) (head string, commits int, err error)
 	repoState(dir string, since time.Time) (*GitInfo, error)
 	reviewCmd(dir string, args []string) (*exec.Cmd, error)
@@ -326,6 +327,9 @@ func (m *model) toggleDiff() tea.Cmd {
 	case p == nil || p.Agent == "":
 		m.note = "not an agent session"
 		return nil
+	case !toolOn("git"):
+		m.note = "diff is off: git is disabled in " + configPath()
+		return nil
 	case p.Git == nil:
 		m.note = "no git repository at " + shortPath(p.Path)
 		return nil
@@ -344,6 +348,10 @@ func (m *model) startReview() tea.Cmd {
 	p := m.selected()
 	if p == nil || p.Agent == "" {
 		m.note = "not an agent session"
+		return nil
+	}
+	if err := m.be.reviewReady(); err != nil {
+		m.note = "review is off: " + err.Error()
 		return nil
 	}
 	repos := slices.Clone(p.Repos)

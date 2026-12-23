@@ -67,7 +67,7 @@ func runDaemon() error {
 	}
 	adapters = slices.DeleteFunc(adapters, func(a Adapter) bool { return !cfg.agentEnabled(a.Name()) })
 	exe, _ := os.Executable()
-	exeTime := modTime(exe)
+	exeTime, cfgTime := modTime(exe), modTime(configPath())
 	d := &daemon{tails: map[string]Tailer{}, files: map[int]string{}, marks: map[string]Status{}, git: newGitCache(), hist: loadHistory(historyPath())}
 	for {
 		if err := d.tick(time.Now()); err != nil {
@@ -81,6 +81,15 @@ func runDaemon() error {
 		// A rebuilt binary takes over without restarting tmux.
 		if t := modTime(exe); !t.Equal(exeTime) && !t.IsZero() {
 			return syscall.Exec(exe, os.Args, os.Environ())
+		}
+		// So does an edited config, unless it is broken: then the running one stays.
+		if t := modTime(configPath()); !t.Equal(cfgTime) {
+			cfgTime = t
+			if err := loadConfig(); err != nil {
+				log.Printf("config not applied: %v", err)
+			} else {
+				return syscall.Exec(exe, os.Args, os.Environ())
+			}
 		}
 		time.Sleep(tickEvery)
 	}
@@ -175,7 +184,7 @@ func (d *daemon) tick(now time.Time) error {
 				}
 			}
 		}
-		if p.Agent != "" {
+		if p.Agent != "" && toolOn("git") {
 			var since time.Time
 			if p.Sess != nil {
 				since = p.Sess.Started
@@ -381,12 +390,15 @@ func notify(paneID, title, body string) {
 	body = clip(strings.Join(strings.Fields(body), " "), 200)
 	switch runtime.GOOS {
 	case "darwin":
-		if tn, err := exec.LookPath("terminal-notifier"); err == nil {
+		if tn, err := lookTool("terminal-notifier"); err == nil {
 			cmd := exec.Command(tn, "-title", "paneboard", "-subtitle", title, "-message", body, "-group", paneID)
 			if tm, err := exec.LookPath("tmux"); err == nil {
 				cmd.Args = append(cmd.Args, "-execute", tm+" switch-client -t "+paneID)
 			}
 			_ = cmd.Start()
+			return
+		}
+		if !toolOn("osascript") {
 			return
 		}
 		script := []string{"on run argv", `display notification (item 2 of argv) with title (item 1 of argv)`, "end run"}
@@ -396,7 +408,9 @@ func notify(paneID, title, body string) {
 		}
 		_ = exec.Command("osascript", append(args, title, body)...).Start()
 	case "linux":
-		_ = exec.Command("notify-send", "-a", "paneboard", title, body).Start()
+		if toolOn("notify-send") {
+			_ = exec.Command("notify-send", "-a", "paneboard", title, body).Start()
+		}
 	}
 }
 
