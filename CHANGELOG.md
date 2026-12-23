@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.2.1
+
+- Homebrew: paneboard is now a formula built from source instead of a cask. If you installed the cask, run `brew uninstall --cask paneboard && brew install c0rwin/tap/paneboard`.
+
+## 0.2.0
 
 - opencode 2.x and Gemini CLI support.
 - Claude Code: status comes straight from Claude's per-process session file, so "working" and "needs you" no longer wait for the next transcript line. Task tools (TaskCreate, TaskUpdate, TaskList) show as progress; subagents, background shells and monitors show as jobs.
