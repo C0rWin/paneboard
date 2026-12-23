@@ -1,0 +1,21 @@
+---
+name: Bug
+description: Something shows the wrong status, crashes or looks broken
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What the pane showed, and what paneboard said about it.
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: Agent and version
+      placeholder: claude 2.1.357, codex 0.180.0, omp 19.8.11, ...
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `paneboard doctor` and `paneboard version`
+      render: text
