@@ -46,6 +46,11 @@ type (
 	}
 	// approver gives `tmux send-keys` arguments that accept a pending approval.
 	approver interface{ ApproveKeys() []string }
+	// liveStater reads a state the agent publishes for its process (e.g. a pid file); ok=false
+	// when it has none. It overrides the title but not a screen-detected dialog.
+	liveStater interface {
+		LiveState(pid int) (state TitleState, ok bool)
+	}
 )
 
 // Tailer incrementally reads one transcript.

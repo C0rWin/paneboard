@@ -24,6 +24,20 @@ type Config struct {
 	Agents struct {
 		Disabled []string `toml:"disabled"`
 	} `toml:"agents"`
+	Git struct {
+		PR        bool     `toml:"pr"`         // ask gh for the branch's pull request and checks
+		PRRefresh duration `toml:"pr_refresh"` // per branch; gh calls count against the API quota
+	} `toml:"git"`
+	Push struct {
+		On            []string `toml:"on"`             // same events as [notify]
+		Ntfy          string   `toml:"ntfy"`           // topic URL, e.g. https://ntfy.sh/my-agents
+		TelegramToken string   `toml:"telegram_token"` // bot token from @BotFather
+		TelegramChat  string   `toml:"telegram_chat"`  // chat id to send to
+	} `toml:"push"`
+	Theme struct {
+		Name   string            `toml:"name"`   // auto, dark or light
+		Colors map[string]string `toml:"colors"` // overrides by role, e.g. stuck = "#ff0000"
+	} `toml:"theme"`
 }
 
 type duration struct{ time.Duration }
@@ -51,6 +65,10 @@ func defaultConfig() Config {
 	c.Stuck.Wait.Duration = 45 * time.Minute
 	c.Stuck.Idle.Duration = time.Hour
 	c.Notify.On = []string{"stuck"}
+	c.Git.PR = true
+	c.Git.PRRefresh.Duration = 2 * time.Minute
+	c.Push.On = []string{"stuck", "needs-you"}
+	c.Theme.Name = "auto"
 	return c
 }
 

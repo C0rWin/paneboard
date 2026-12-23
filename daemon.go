@@ -137,6 +137,11 @@ func (d *daemon) tick(now time.Time) error {
 			if st, task, ok := ap.a.ParseTitle(p.Title); ok {
 				p.TitleState, p.Task = string(st), task
 			}
+			if ls, ok := ap.a.(liveStater); ok {
+				if st, ok := ls.LiveState(ap.pid); ok {
+					p.TitleState = string(st)
+				}
+			}
 			if file := d.files[ap.pid]; file != "" {
 				used[file] = true
 				t := d.tails[file]

@@ -50,7 +50,26 @@ type Session struct {
 	Jobs       []Job     `json:"jobs,omitempty"`
 	JobsAt     time.Time `json:"jobs_at"`
 	Cost       float64   `json:"cost"`
+	Tokens     int64     `json:"tokens,omitempty"` // for agents whose transcript has tokens but no cost
 	LastEvent  time.Time `json:"last_event"`
+}
+
+// GitInfo is the repository state of a pane's working directory.
+type GitInfo struct {
+	Root     string  `json:"root"`
+	Branch   string  `json:"branch"`
+	Worktree bool    `json:"worktree,omitempty"` // a linked worktree, not the main checkout
+	Dirty    int     `json:"dirty,omitempty"`    // changed files
+	PR       *PRInfo `json:"pr,omitempty"`
+}
+
+// PRInfo is the pull request for the branch, as gh reports it.
+type PRInfo struct {
+	Number int    `json:"number"`
+	State  string `json:"state"`  // OPEN, MERGED, CLOSED
+	Checks string `json:"checks"` // pass, fail, pending, or "" without checks
+	Review string `json:"review"` // APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED, ""
+	URL    string `json:"url"`
 }
 
 type Pane struct {
@@ -69,7 +88,9 @@ type Pane struct {
 	Status     Status    `json:"status"`
 	Reason     string    `json:"reason,omitempty"`
 	Acked      bool      `json:"acked,omitempty"`
+	Snoozed    time.Time `json:"snoozed,omitempty"` // muted until then
 	Sess       *Session  `json:"session,omitempty"`
+	Git        *GitInfo  `json:"git,omitempty"`
 }
 
 type State struct {
