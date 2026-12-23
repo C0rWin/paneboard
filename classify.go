@@ -62,7 +62,7 @@ func classify(p *Pane, now time.Time) (Status, string) {
 		}
 		if len(s.Pending) > 0 {
 			limit := cfg.Stuck.Tool.Duration
-			if slices.Contains(s.Pending, "wait") || slices.Contains(s.Pending, "task") {
+			if slices.ContainsFunc(s.Pending, isWaitTool) {
 				limit = cfg.Stuck.Wait.Duration
 			}
 			if quiet > limit {
@@ -112,6 +112,15 @@ func classify(p *Pane, now time.Time) (Status, string) {
 		return StIdle, "quiet " + ago(quiet)
 	}
 	return StTurn, "your turn"
+}
+
+// isWaitTool marks tools that wait on subagents or background jobs; they get the long limit.
+func isWaitTool(name string) bool {
+	switch name {
+	case "wait", "task", "Task", "Agent":
+		return true
+	}
+	return false
 }
 
 func firstLine(text string) string {

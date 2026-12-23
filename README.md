@@ -19,12 +19,14 @@ It needs no setup inside the agents: no hooks, no plugins, no wrapper you have t
 
 ## Supported agents
 
-| Agent | Status | Plan / progress | Reply | Approve |
-|---|---|---|---|---|
-| [omp](https://omp.sh) | title + transcript | `todo` tool | ✓ | ✓ |
-| [pi](https://github.com/badlogic/pi-mono) | transcript | — | ✓ | — |
-| [Claude Code](https://code.claude.com) | transcript + screen | TodoWrite | ✓ | ✓ |
-| [Codex CLI](https://github.com/openai/codex) | transcript + screen | `update_plan` | ✓ | ✓ |
+| Agent | Status from | Plan / progress | Cost | Reply | Approve |
+|---|---|---|---|---|---|
+| [omp](https://omp.sh) | title + transcript | `todo` tool | ✓ | ✓ | ✓ |
+| [pi](https://github.com/badlogic/pi-mono) | transcript + screen | — | ✓ | ✓ | no permission prompts in pi |
+| [Claude Code](https://code.claude.com) | transcript + screen | TodoWrite | ✓ | ✓ | ✓ |
+| [Codex CLI](https://github.com/openai/codex) | transcript + screen | `update_plan` | — | ✓ | ✓ |
+
+"Screen" means the visible pane text is checked for approval dialogs and question forms, which only reach a transcript after you answer them.
 
 Any other program in a pane still shows up with a live preview and is covered by search. Adding an agent means one file implementing the `Adapter` interface in [agent.go](agent.go); see [agent_omp.go](agent_omp.go) for a complete example.
 
@@ -125,6 +127,12 @@ hide_on_focus_loss yes
 ```
 
 Run `kitten quick-access-terminal` once, then assign a shortcut to "Quick access to kitty" in System Settings → Keyboard → Keyboard Shortcuts → Services. Opening a pane from there switches your most recent tmux client to it and brings its kitty window to the front.
+
+## Known limitations
+
+- pi and Codex do not keep their transcript open, so paneboard matches it by working directory and start time. Two sessions of the same agent in the same directory may show the same transcript.
+- Claude Code's terminal title does not change while it works, so its status comes from the transcript and lags by one written message.
+- Codex sessions that Codex has already compressed (`.jsonl.zst`) are not read.
 
 ## Troubleshooting
 

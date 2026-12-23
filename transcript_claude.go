@@ -1,11 +1,8 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
-	"io"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -14,65 +11,18 @@ import (
 // claudeTailer follows a Claude Code session jsonl. Message lines start with {"parentUuid";
 // bookkeeping lines ({"type":"api-request-blob", ...) start with {"type" and are skipped unread.
 type claudeTailer struct {
-	off     int64
-	partial []byte
+	lf      lineFile
 	pending map[string]pendingCall
 	costs   map[int64]float64 // cost-state total per process run, keyed by its startTime
 	s       Session
 }
 
 func newClaudeTailer(path string) *claudeTailer {
-	return &claudeTailer{pending: map[string]pendingCall{}, costs: map[int64]float64{}, s: Session{File: path}}
+	return &claudeTailer{lf: lineFile{path: path}, pending: map[string]pendingCall{}, costs: map[int64]float64{}, s: Session{File: path}}
 }
 
 func (t *claudeTailer) update() error {
-	f, err := os.Open(t.s.File)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if st.Size() < t.off {
-		*t = *newClaudeTailer(t.s.File)
-	}
-	if st.Size() == t.off {
-		return nil
-	}
-	window := int64(0)
-	if t.off == 0 {
-		window = st.Size() - fullWindow
-	}
-	if _, err := f.Seek(t.off, io.SeekStart); err != nil {
-		return err
-	}
-	t.consume(bufio.NewReaderSize(f, 1<<20), window)
-	return nil
-}
-
-// consume reads complete lines; a trailing partial line is kept for the next call.
-func (t *claudeTailer) consume(r *bufio.Reader, window int64) {
-	for {
-		line, err := r.ReadBytes('\n')
-		if n := len(line); n > 0 {
-			start := t.off - int64(len(t.partial))
-			t.off += int64(n)
-			if line[n-1] == '\n' {
-				if len(t.partial) > 0 {
-					line = append(t.partial, line...)
-					t.partial = nil
-				}
-				t.handle(bytes.TrimSuffix(line, []byte("\n")), start >= window)
-			} else {
-				t.partial = append(t.partial, line...)
-			}
-		}
-		if err != nil {
-			return
-		}
-	}
+	return t.lf.follow(func() { *t = *newClaudeTailer(t.s.File) }, t.handle)
 }
 
 var (

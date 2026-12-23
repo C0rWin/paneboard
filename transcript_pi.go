@@ -1,11 +1,8 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
-	"io"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -22,68 +19,17 @@ type pendingCall struct {
 
 // piTailer follows a pi-coding-agent session jsonl; omp, a pi fork, writes the same format.
 type piTailer struct {
-	off     int64
-	partial []byte
+	lf      lineFile
 	pending map[string]pendingCall
 	s       Session
-	// msgCost sums assistant message usage: pi has no model_usage lines, omp counts those.
-	msgCost bool
 }
 
 func newPiTailer(path string) *piTailer {
-	return &piTailer{pending: map[string]pendingCall{}, s: Session{File: path}}
+	return &piTailer{lf: lineFile{path: path}, pending: map[string]pendingCall{}, s: Session{File: path}}
 }
 
 func (t *piTailer) update() error {
-	f, err := os.Open(t.s.File)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if st.Size() < t.off {
-		msgCost := t.msgCost
-		*t = *newPiTailer(t.s.File)
-		t.msgCost = msgCost
-	}
-	if st.Size() == t.off {
-		return nil
-	}
-	window := int64(0)
-	if t.off == 0 {
-		window = st.Size() - fullWindow
-	}
-	if _, err := f.Seek(t.off, io.SeekStart); err != nil {
-		return err
-	}
-	t.consume(bufio.NewReaderSize(f, 1<<20), window)
-	return nil
-}
-
-// consume reads complete lines; a trailing partial line is kept for the next call.
-func (t *piTailer) consume(r *bufio.Reader, window int64) {
-	for {
-		line, err := r.ReadBytes('\n')
-		if n := len(line); n > 0 {
-			start := t.off - int64(len(t.partial))
-			t.off += int64(n)
-			if line[n-1] == '\n' {
-				if len(t.partial) > 0 {
-					line = append(t.partial, line...)
-					t.partial = nil
-				}
-				t.handle(bytes.TrimSuffix(line, []byte("\n")), start >= window)
-			} else {
-				t.partial = append(t.partial, line...)
-			}
-		}
-		if err != nil {
-			return
-		}
-	}
+	return t.lf.follow(func() { *t = *newPiTailer(t.s.File) }, t.handle)
 }
 
 var (
@@ -142,6 +88,7 @@ func (t *piTailer) handle(line []byte, inWindow bool) {
 	if !ts.IsZero() {
 		t.s.LastEvent = ts
 	}
+	// Cost is assistant message usage plus omp's model_usage lines (its background calls).
 	switch {
 	case bytes.HasPrefix(line, pfxUsage):
 		var u struct {
@@ -152,7 +99,7 @@ func (t *piTailer) handle(line []byte, inWindow bool) {
 		}
 	case bytes.HasPrefix(line, pfxMessage):
 		if !inWindow && !bytes.Contains(line, keyTodo) {
-			if t.msgCost && bytes.Contains(line, keyAssistant) {
+			if bytes.Contains(line, keyAssistant) {
 				var u struct {
 					Message struct {
 						Usage msgUsage `json:"usage"`
@@ -184,9 +131,7 @@ func (t *piTailer) message(m *msgLine, ts time.Time) {
 			t.s.TurnEnded, t.s.ErrStreak = false, 0
 		}
 	case "assistant":
-		if t.msgCost {
-			t.s.Cost += msg.Usage.Cost.Total
-		}
+		t.s.Cost += msg.Usage.Cost.Total
 		var parts []part
 		_ = json.Unmarshal(msg.Content, &parts)
 		for _, p := range parts {

@@ -1,12 +1,9 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
-	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -15,59 +12,17 @@ import (
 
 // codexTailer follows a Codex rollout: {"timestamp":…,"type":"response_item"|"event_msg"|…,"payload":{…}}.
 type codexTailer struct {
-	off     int64
-	partial []byte
+	lf      lineFile
 	pending map[string]pendingCall
 	s       Session
 }
 
 func newCodexTailer(path string) *codexTailer {
-	return &codexTailer{pending: map[string]pendingCall{}, s: Session{File: path}}
+	return &codexTailer{lf: lineFile{path: path}, pending: map[string]pendingCall{}, s: Session{File: path}}
 }
 
 func (t *codexTailer) update() error {
-	f, err := os.Open(t.s.File)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if st.Size() < t.off {
-		*t = *newCodexTailer(t.s.File)
-	}
-	if st.Size() == t.off {
-		return nil
-	}
-	window := int64(0)
-	if t.off == 0 {
-		window = st.Size() - fullWindow
-	}
-	if _, err := f.Seek(t.off, io.SeekStart); err != nil {
-		return err
-	}
-	r := bufio.NewReaderSize(f, 1<<20)
-	for {
-		line, err := r.ReadBytes('\n')
-		if n := len(line); n > 0 {
-			start := t.off - int64(len(t.partial))
-			t.off += int64(n)
-			if line[n-1] == '\n' {
-				if len(t.partial) > 0 {
-					line = append(t.partial, line...)
-					t.partial = nil
-				}
-				t.handle(bytes.TrimSuffix(line, []byte("\n")), start >= window)
-			} else {
-				t.partial = append(t.partial, line...)
-			}
-		}
-		if err != nil {
-			return nil
-		}
-	}
+	return t.lf.follow(func() { *t = *newCodexTailer(t.s.File) }, t.handle)
 }
 
 var (

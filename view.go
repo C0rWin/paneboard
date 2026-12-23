@@ -505,7 +505,7 @@ func (m *model) composer(w int) []string {
 	case m.reply.draft:
 		out = append(out, dimStyle.Render("the pane had a draft; it is loaded here and gets replaced on send"))
 	case m.reply.suggestion != "":
-		out = append(out, dimStyle.Render("omp suggests: ")+ansi.Truncate(m.reply.suggestion, w-20, "…")+dimStyle.Render("  (tab)"))
+		out = append(out, dimStyle.Render(m.reply.adapter.Name()+" suggests: ")+ansi.Truncate(m.reply.suggestion, w-20, "…")+dimStyle.Render("  (tab)"))
 	}
 	return append(out, box("reply → "+m.reply.target, strings.Split(m.ta.View(), "\n"), w)...)
 }

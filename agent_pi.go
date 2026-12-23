@@ -65,11 +65,7 @@ func escapeGlob(s string) string {
 	return strings.NewReplacer("*", `\*`, "?", `\?`, "[", `\[`).Replace(s)
 }
 
-func (piAdapter) NewTailer(path string) Tailer {
-	t := newPiTailer(path)
-	t.msgCost = true
-	return t
-}
+func (piAdapter) NewTailer(path string) Tailer { return newPiTailer(path) }
 
 // Screen spots pi's selector dialogs (project trust, extension confirms such as permission
 // gates) by their key hint row, and the braille spinner of its "Working..." loader.
