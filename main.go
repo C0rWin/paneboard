@@ -10,15 +10,24 @@ import (
 )
 
 const usage = `usage: paneboard <command>
-  ui       dashboard (run it in a tmux popup)
-  status   status-line counter, starts the daemon when needed
-  daemon   collect pane state into ~/.cache/paneboard/state.json`
+  ui            dashboard (run it in a tmux popup)
+  status        status-line counter, starts the daemon when needed
+  daemon        collect pane state into ~/.cache/paneboard/state.json
+  demo          dashboard with invented sessions, no tmux needed
+  doctor        check tmux, the daemon and which agents are detected
+  install-tmux  print the tmux.conf lines`
+
+// extraPath covers GUI launches (e.g. a kitty quick-access window) that get launchd's bare PATH.
+var extraPath = []string{"/opt/homebrew/bin", "/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin", "/Applications/kitty.app/Contents/MacOS"}
 
 func main() {
-	// GUI launches (kitty quick access) get launchd's bare PATH.
-	if !strings.Contains(os.Getenv("PATH"), "/opt/homebrew/bin") {
-		os.Setenv("PATH", os.Getenv("PATH")+":/opt/homebrew/bin:/Applications/kitty.app/Contents/MacOS")
+	path := os.Getenv("PATH")
+	for _, d := range extraPath {
+		if !strings.Contains(path, d) {
+			path += ":" + d
+		}
 	}
+	os.Setenv("PATH", path)
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
@@ -31,6 +40,12 @@ func main() {
 		fmt.Print(statusLine())
 	case "ui":
 		err = runUI()
+	case "demo":
+		err = runDemo()
+	case "doctor":
+		err = doctor()
+	case "install-tmux":
+		installTmux()
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)

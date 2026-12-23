@@ -190,8 +190,12 @@ func (d *daemon) tick(now time.Time) error {
 		}
 	}
 	d.started = true
-	sort.SliceStable(panes, func(i, j int) bool { return lessPane(&panes[i], &panes[j]) })
+	sortPanes(panes)
 	return writeJSON(statePath(), State{Updated: now, Panes: panes})
+}
+
+func sortPanes(panes []Pane) {
+	sort.SliceStable(panes, func(i, j int) bool { return lessPane(&panes[i], &panes[j]) })
 }
 
 func lessPane(a, b *Pane) bool {
