@@ -44,6 +44,7 @@ type daemon struct {
 	lsofAt   time.Time
 	marks    map[string]Status
 	git      *gitCache
+	hist     *history
 	started  bool
 	failures int
 }
@@ -67,7 +68,7 @@ func runDaemon() error {
 	adapters = slices.DeleteFunc(adapters, func(a Adapter) bool { return !cfg.agentEnabled(a.Name()) })
 	exe, _ := os.Executable()
 	exeTime := modTime(exe)
-	d := &daemon{tails: map[string]Tailer{}, files: map[int]string{}, marks: map[string]Status{}, git: newGitCache()}
+	d := &daemon{tails: map[string]Tailer{}, files: map[int]string{}, marks: map[string]Status{}, git: newGitCache(), hist: loadHistory(historyPath())}
 	for {
 		if err := d.tick(time.Now()); err != nil {
 			log.Print(err)
@@ -182,6 +183,7 @@ func (d *daemon) tick(now time.Time) error {
 			p.Git = d.git.info(p.Path, since, now)
 		}
 		p.Status, p.Reason = classify(&p, now)
+		d.hist.observe(&p)
 		if at, ok := acks[p.ID]; ok && !lastChange(&p).After(time.UnixMilli(at)) {
 			p.Acked = true
 		}
@@ -213,6 +215,9 @@ func (d *daemon) tick(now time.Time) error {
 		}
 	}
 	d.started = true
+	if err := d.hist.save(now); err != nil {
+		log.Printf("history: %v", err)
+	}
 	setOverlaps(panes)
 	sortPanes(panes)
 	return writeJSON(statePath(), State{Updated: now, Panes: panes})

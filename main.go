@@ -18,6 +18,8 @@ const usage = `usage: paneboard <command>
   doctor        check tmux, the daemon and which agents are detected
   install-tmux  print the tmux.conf lines
   log [N]       show the last N replies and approvals sent from the dashboard
+  report [day|week|<N>d]
+                sessions, cost, tokens, time waiting on you and stuck count, by agent and repo
   version       print the version`
 
 // extraPath covers GUI launches (e.g. a kitty quick-access window) that get launchd's bare PATH.
@@ -58,6 +60,12 @@ func main() {
 			}
 		}
 		err = printActions(n)
+	case "report":
+		if len(os.Args) > 3 {
+			fmt.Fprintln(os.Stderr, usage)
+			os.Exit(2)
+		}
+		err = runReport(strings.Join(os.Args[2:], ""))
 	case "version", "--version":
 		fmt.Println(version)
 	default:
