@@ -1,0 +1,18 @@
+   New session                   ! Water the beds                +
+  ┃
+  ┃  now water the beds
+  ┃
+     + 1 thought, 1 tool
+     Watering now.
+  ┃
+  ┃  ⠧ ./bin/hose --on
+  ┃
+     Press ctrl+b to move running work to the background
+  ┃
+  ┃  △ Permission required
+  ┃
+  ┃  $ ./bin/hose --on
+  ┃
+  ┃
+  ┃   Allow once   Always allow   Reject                                ctrl+f fullscreen  ⇆ select  enter confirm
+  ┃

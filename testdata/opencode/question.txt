@@ -1,0 +1,19 @@
+   Water the beds                +
+  ┃
+  ┃  now water the beds
+  ┃
+     + 1 thought
+     → Asked 1 question
+  ┃
+  ┃  Questions
+  ┃
+  ┃  Which hose should I use?
+  ┃
+  ┃  1. Green hose
+  ┃     The long one by the shed
+  ┃  2. Blue hose
+  ┃     The short one
+  ┃  3. Type your own answer
+  ┃
+  ┃  ↑↓ select  enter submit  esc dismiss
+  ┃

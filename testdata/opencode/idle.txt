@@ -1,0 +1,12 @@
+   Water the beds                +
+  ┃
+  ┃  now water the beds
+  ┃
+     The beds are watered.
+     Build · Garden Model 2 · 12.4s · 98.0 tok/s
+  ┃
+  ┃
+  ┃
+  ┃  Build · Garden Model 2 Local
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  /home/dev/garden:main                                     12.4K (5%)  ctrl+p commands
