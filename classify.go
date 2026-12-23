@@ -22,6 +22,36 @@ func lastMark(text string) (mark, rest string) {
 }
 
 func classify(p *Pane, now time.Time) (Status, string) {
+	st, reason := classifyAgent(p, now)
+	if (st == StDone || st == StTurn) && cfg.Git.Unpushed == "needs-you" && p.Git.Unsaved() {
+		return StNeed, "finished, " + unsaved(p.Git)
+	}
+	return st, reason
+}
+
+// unsaved is "3 files uncommitted, 2 commits not pushed".
+func unsaved(g *GitInfo) string {
+	var parts []string
+	if g.Dirty > 0 {
+		parts = append(parts, countWord(g.Dirty, "file")+" uncommitted")
+	}
+	if n := g.Ahead; n > 0 || g.Upstream == "" && g.Commits > 0 {
+		if n == 0 {
+			n = g.Commits
+		}
+		parts = append(parts, countWord(n, "commit")+" not pushed")
+	}
+	return strings.Join(parts, ", ")
+}
+
+func countWord(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return fmt.Sprintf("%d %ss", n, word)
+}
+
+func classifyAgent(p *Pane, now time.Time) (Status, string) {
 	if p.Agent == "" {
 		return StShell, ""
 	}

@@ -146,6 +146,7 @@ func (s *Session) ContextWindow() int64 {
 // GitInfo is the repository state of a pane's working directory.
 type GitInfo struct {
 	Root     string  `json:"root"`
+	Common   string  `json:"-"` // git common dir: one per repository, shared by its worktrees
 	Branch   string  `json:"branch"`
 	Worktree bool    `json:"worktree,omitempty"` // a linked worktree, not the main checkout
 	Dirty    int     `json:"dirty,omitempty"`    // changed files
