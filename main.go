@@ -12,7 +12,8 @@ import (
 const usage = `usage: paneboard <command>
   ui       dashboard (run it in a tmux popup)
   status   status-line counter, starts the daemon when needed
-  daemon   collect pane state into ~/.cache/paneboard/state.json`
+  daemon   collect pane state into ~/.cache/paneboard/state.json
+  version  print the version`
 
 func main() {
 	// GUI launches (kitty quick access) get launchd's bare PATH.
@@ -31,6 +32,8 @@ func main() {
 		fmt.Print(statusLine())
 	case "ui":
 		err = runUI()
+	case "version", "--version":
+		fmt.Println(version)
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)

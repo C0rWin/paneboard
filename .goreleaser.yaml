@@ -1,0 +1,71 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+---
+version: 2
+
+project_name: paneboard
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - env:
+      - CGO_ENABLED=0
+    goos: [darwin, linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+
+archives:
+  - formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README*
+
+release:
+  github:
+    owner: c0rwin
+    name: paneboard
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  use: git
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+
+# homebrew_casks replaces the deprecated `brews` since goreleaser v2.10.
+homebrew_casks:
+  - name: paneboard
+    repository:
+      owner: c0rwin
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    directory: Casks
+    homepage: https://github.com/c0rwin/paneboard
+    description: tmux dashboard for coding agents
+    license: MIT
+    binaries: [paneboard]
+    dependencies:
+      - formula: tmux
+    hooks:
+      post:
+        # Binaries are unsigned; drop quarantine so Gatekeeper runs them.
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: [
+              "-dr", "com.apple.quarantine", "{{ .StagedPath }}/paneboard",
+            ]
+          end
+    caveats: |
+      Add to ~/.tmux.conf:
+        bind -n M-a display-popup -E -w 95% -h 90% paneboard ui
+        set -ag status-right ' #(paneboard status)'
+      Or with TPM: set -g @plugin 'c0rwin/paneboard'
