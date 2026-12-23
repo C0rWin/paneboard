@@ -90,6 +90,7 @@ Want to look around first? `paneboard demo` runs the dashboard on made-up sessio
 | `a` | mark seen: mute a waiting session until it changes |
 | `z` | snooze a session (`30m`, `2h`, minutes); `z` again wakes it |
 | `d` | the session's diff since it started; `d` or `esc` closes it |
+| `R` | review the session's changes in [tuicr](https://tuicr.dev/); your comments open in the reply composer for the agent (later rounds offer only what is new) |
 | `/` | filter by task, request, reply, path or status |
 | `f` | search the scrollback of every pane |
 | `ctrl+u` `ctrl+d` | scroll the pane preview |

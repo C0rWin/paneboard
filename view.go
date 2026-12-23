@@ -253,6 +253,8 @@ func (m *model) footer() string {
 		return keys(append(k, "ctrl+o", "open pane", "esc", "cancel")...)
 	case modeResults:
 		return keys("↑↓", fmt.Sprintf("%d matches for %q", len(m.hits), m.query), "enter", "open", "f", "new search", "esc", "back")
+	case modeReviewChoice:
+		return " " + titleStyle.Render(m.reviewPrompt())
 	}
 	if m.note != "" {
 		return " " + titleStyle.Render(m.note)
@@ -264,7 +266,7 @@ func (m *model) footer() string {
 	if !m.agentsOnly {
 		scope = "agents only"
 	}
-	return keys("↑↓", "select", "enter", "open", "r", "reply", "d", "diff", "n", "next waiting", "/", "filter", "f", "search", "a", "seen", "z", "snooze", "tab", scope, "?", "help", "q", "quit")
+	return keys("↑↓", "select", "enter", "open", "r", "reply", "d", "diff", "R", "review", "n", "next waiting", "/", "filter", "f", "search", "a", "seen", "z", "snooze", "tab", scope, "?", "help", "q", "quit")
 }
 
 // ── list ────────────────────────────────────────────────────────────────────
@@ -554,6 +556,9 @@ func (m *model) detailLines(w, h int) []string {
 	if showUnsaved(p) {
 		add(warn.Render(ansi.Truncate("↑ "+unsavedText(p.Git), w, "…")))
 	}
+	if l := m.reviews[reviewKey(p)]; l != nil && len(l.Rounds) > 0 {
+		add(dimStyle.Render(ansi.Truncate(reviewLine(l, now), w, "…")))
+	}
 	if p.Reason != "" {
 		text(plain(p.Reason), 2, lipgloss.NewStyle().Foreground(statusColor[p.Status]))
 	}
@@ -615,7 +620,11 @@ func (m *model) detailLines(w, h int) []string {
 				}
 			}
 		}
-		if s.LastText != "" && !s.LastTextAt.Before(s.GoalAt) {
+		if rv := m.reply.review; composing && rv != nil && rv.round.File != "" {
+			// The composer only points to the file; show what it holds.
+			section("REVIEW  " + shortPath(rv.round.File))
+			text(rv.text, max(h-len(out)-m.ta.Height()-6, 6), lipgloss.NewStyle())
+		} else if s.LastText != "" && !s.LastTextAt.Before(s.GoalAt) {
 			section("AGENT REPLY")
 			// While composing, the agent's message is what you answer: give it the space.
 			limit := 6
@@ -978,6 +987,12 @@ func gitLines(g *GitInfo, now time.Time) []string {
 	return append(lines, line)
 }
 
+// reviewLine is "review: round 2 · 5 comments sent 14m ago".
+func reviewLine(l *reviewLog, now time.Time) string {
+	last := l.Rounds[len(l.Rounds)-1]
+	return fmt.Sprintf("review: round %d · %s sent %s ago", len(l.Rounds), plural(last.Comments, "comment"), ago(now.Sub(last.At)))
+}
+
 func (m *model) composer(w int) []string {
 	m.ta.SetWidth(w - 4)
 	out := []string{""}
@@ -995,6 +1010,7 @@ var helpRows = [][2]string{
 	{"enter, click", "open the pane (click the selected row)"},
 	{"r", "reply: write to the agent, approve, or open its question"},
 	{"d", "diff of the session's changes in the preview (d or esc closes)"},
+	{"R", "review the session's changes in tuicr; comments go to the composer"},
 	{"n", "jump to the next session waiting on you"},
 	{"a", "mark seen: quiet a waiting session until it changes"},
 	{"z", "snooze a session for a while (z again wakes it)"},

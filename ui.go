@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ const (
 	modeResults
 	modeReply
 	modeSnooze
+	modeReviewChoice
 )
 
 type replyKind int
@@ -43,6 +45,8 @@ type replyCtx struct {
 	approveKeys []string
 	suggestion  string // the agent's grey next-message guess, insertable with tab
 	draft       bool   // composer was prefilled with text already typed in the pane
+	review      *reviewResult
+	reviewKey   string
 }
 
 // isQuestionTool reports tools that open a question form only the pane can answer.
@@ -106,6 +110,16 @@ type model struct {
 	be         backend
 	diff       diffMsg // shown in place of the screen while diff.id is selected
 	diffTop    int     // first diff line on screen
+	reviews    reviewStore
+	review     reviewChoice
+}
+
+// reviewChoice is a review about to launch: everything since the session started, or only
+// what came after the last round.
+type reviewChoice struct {
+	job            reviewJob
+	all, fresh     reviewRange
+	allOK, freshOK bool
 }
 
 // backend is where the dashboard reads state and acts: tmux plus the daemon, or the demo.
@@ -121,6 +135,11 @@ type backend interface {
 	canJump() bool
 	adapter(name string) Adapter
 	diff(p Pane) (string, error)
+	reviewHead(dir, since string) (head string, commits int, err error)
+	reviewCmd(dir string, args []string) (*exec.Cmd, error)
+	collectReview(job reviewJob) (reviewResult, error)
+	reviews() (reviewStore, error)
+	saveReview(key string, r reviewRound) error
 }
 
 type liveBackend struct{}
@@ -166,6 +185,10 @@ func runModel(be backend) error {
 	m := &model{in: in, ta: ta, agentsOnly: true, be: be}
 	if cfgErr != nil {
 		m.note = cfgErr.Error()
+	}
+	var err error
+	if m.reviews, err = be.reviews(); err != nil {
+		m.note = "reviews: " + err.Error()
 	}
 	m.reload()
 	res, err := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion()).Run()
@@ -305,6 +328,134 @@ func (m *model) toggleDiff() tea.Cmd {
 	}
 }
 
+// startReview opens tuicr on the selected agent's changes; after a first round it asks
+// whether to review only what came since.
+func (m *model) startReview() tea.Cmd {
+	p := m.selected()
+	switch {
+	case p == nil || p.Agent == "":
+		m.note = "not an agent session"
+		return nil
+	case p.Git == nil:
+		m.note = "no git repository at " + shortPath(p.Path)
+		return nil
+	}
+	key := reviewKey(p)
+	last := m.reviews.last(key)
+	since := ""
+	if last != nil {
+		since = last.Head
+	}
+	dir := firstNonEmpty(p.Git.Root, p.Path)
+	head, n, err := m.be.reviewHead(dir, since)
+	if err != nil {
+		m.note = "review: " + err.Error()
+		return nil
+	}
+	m.review = reviewChoice{job: reviewJob{pane: p.ID, target: p.Target, key: key, dir: dir, head: head, sent: m.reviews.sent(key)}}
+	m.review.all, m.review.allOK = sessionRange(p.Git)
+	if since == "" {
+		return m.launchReview(m.review.all, m.review.allOK, "nothing to review: no commits or changes since the session started")
+	}
+	m.review.fresh, m.review.freshOK = newRange(p.Git, since, head, n)
+	m.mode, m.note = modeReviewChoice, ""
+	return nil
+}
+
+func (m *model) updateReviewChoice(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "n":
+		return m, m.launchReview(m.review.fresh, m.review.freshOK, "nothing new since the last review")
+	case "a":
+		return m, m.launchReview(m.review.all, m.review.allOK, "nothing to review since the session started")
+	case "esc":
+		m.mode = modeList
+	}
+	return m, nil
+}
+
+// reviewPrompt is the choice offered from the second round on.
+func (m *model) reviewPrompt() string {
+	fresh := "nothing new"
+	if m.review.freshOK {
+		var parts []string
+		if m.review.fresh.Commits > 0 {
+			parts = append(parts, plural(m.review.fresh.Commits, "commit"))
+		}
+		if m.review.fresh.Work {
+			parts = append(parts, "uncommitted changes")
+		}
+		fresh = strings.Join(parts, " + ")
+	}
+	return "review: [n]ew since last review (" + fresh + ") · [a]ll since session start · esc"
+}
+
+// launchReview hands the terminal to tuicr; the dashboard resumes when it exits.
+func (m *model) launchReview(r reviewRange, ok bool, empty string) tea.Cmd {
+	m.mode = modeList
+	if !ok {
+		m.note = empty
+		return nil
+	}
+	cmd, err := m.be.reviewCmd(m.review.job.dir, r.args())
+	if err != nil {
+		m.note = err.Error()
+		return nil
+	}
+	m.review.job.rng, m.review.job.started = r, time.Now()
+	return tea.ExecProcess(cmd, func(err error) tea.Msg { return reviewExitMsg{err} })
+}
+
+// composeReview opens the reply composer for the reviewed pane, prefilled with the review.
+func (m *model) composeReview(msg reviewMsg) tea.Cmd {
+	m.note = ""
+	switch {
+	case msg.err != nil:
+		m.note = "review: " + msg.err.Error()
+		return nil
+	case msg.res.prefill == "":
+		m.note = "review: no comments"
+		return nil
+	}
+	var p *Pane
+	for i := range m.st.Panes {
+		if m.st.Panes[i].ID == msg.job.pane {
+			p = &m.st.Panes[i]
+		}
+	}
+	var a Adapter
+	if p != nil {
+		a = m.be.adapter(p.Agent)
+	}
+	if a == nil {
+		m.note = "review: " + msg.job.target + " is gone"
+		if msg.res.round.File != "" {
+			m.note += "; the review is in " + shortPath(msg.res.round.File)
+		}
+		return nil
+	}
+	m.selID, m.filter = p.ID, ""
+	m.refreshView()
+	m.diff = diffMsg{}
+	m.reply = replyCtx{id: p.ID, target: p.Target, adapter: a, review: &msg.res, reviewKey: msg.job.key}
+	m.mode = modeReply
+	m.ta.Reset()
+	m.ta.SetValue(msg.res.prefill)
+	return tea.Batch(m.ta.Focus(), m.previewCmd())
+}
+
+// recordReview keeps a sent round so its comments are not sent again.
+func (m *model) recordReview(key string, r reviewRound) {
+	r.At = time.Now()
+	if err := m.be.saveReview(key, r); err != nil {
+		m.note += " (review log: " + err.Error() + ")"
+	}
+	if m.reviews == nil {
+		m.reviews = reviewStore{}
+	}
+	m.reviews.add(key, r)
+}
+
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -328,6 +479,19 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.diff = msg
 		return m, nil
+	case reviewExitMsg:
+		if msg.err != nil {
+			m.note = "tuicr: " + msg.err.Error()
+			return m, nil
+		}
+		be, job := m.be, m.review.job
+		m.note = "reading the review comments…"
+		return m, func() tea.Msg {
+			res, err := be.collectReview(job)
+			return reviewMsg{job, res, err}
+		}
+	case reviewMsg:
+		return m, m.composeReview(msg)
 	case searchMsg:
 		m.hits, m.texts, m.query, m.hcur, m.htop = msg.hits, msg.texts, msg.query, 0, 0
 		m.mode = modeResults
@@ -352,6 +516,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateResults(msg)
 		case modeReply:
 			return m.updateReply(msg)
+		case modeReviewChoice:
+			return m.updateReviewChoice(msg)
 		}
 		return m.updateList(msg)
 	}
@@ -405,6 +571,8 @@ func (m *model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.startReply()
 	case "d":
 		return m, m.toggleDiff()
+	case "R":
+		return m, m.startReview()
 	case "n":
 		m.nextWaiting("")
 	case "a":
@@ -524,7 +692,12 @@ func (m *model) updateReply(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if text == "" {
 			return m, nil
 		}
-		m.finishReply(m.be.send(r.adapter, r.id, text), "sent to "+r.target, action{Kind: "reply", Text: text})
+		err := m.be.send(r.adapter, r.id, text)
+		review, key := r.review, r.reviewKey
+		m.finishReply(err, "sent to "+r.target, action{Kind: "reply", Text: text})
+		if err == nil && review != nil {
+			m.recordReview(key, review.round)
+		}
 		return m, m.previewCmd()
 	case k == "tab" && r.suggestion != "" && m.ta.Value() == "":
 		m.ta.SetValue(r.suggestion)

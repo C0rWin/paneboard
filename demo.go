@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"os/exec"
 	"path"
 	"slices"
 	"strings"
@@ -367,6 +369,16 @@ func (d *demoBackend) snooze(p *Pane, until time.Time) error {
 }
 
 func (d *demoBackend) adapter(name string) Adapter { return demoAdapter{name} }
+
+var errDemoReview = errors.New("tuicr does not run in the demo")
+
+func (d *demoBackend) reviewHead(string, string) (string, int, error) { return "", 0, errDemoReview }
+func (d *demoBackend) reviewCmd(string, []string) (*exec.Cmd, error)  { return nil, errDemoReview }
+func (d *demoBackend) collectReview(reviewJob) (reviewResult, error) {
+	return reviewResult{}, errDemoReview
+}
+func (d *demoBackend) reviews() (reviewStore, error)        { return reviewStore{}, nil }
+func (d *demoBackend) saveReview(string, reviewRound) error { return nil }
 
 // demoAdapter stands in for the real adapters in the reply flow; the demo only needs approvals.
 type demoAdapter struct{ name string }
