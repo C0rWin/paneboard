@@ -42,7 +42,7 @@ func TestContextText(t *testing.T) {
 }
 
 func TestTokensAndUsage(t *testing.T) {
-	for n, want := range map[int64]string{999: "999", 84_321: "84k", 1_234_567: "1.2M", 9_800_000: "9.8M"} {
+	for n, want := range map[int64]string{999: "999", 84_321: "84k", 1_234_567: "1.2M", 9_800_000: "9.8M", 999_960_000: "1.0B", 3_947_500_000: "3.9B"} {
 		if got := tokens(n); got != want {
 			t.Errorf("tokens(%d) = %q, want %q", n, got, want)
 		}

@@ -8,10 +8,20 @@ import (
 	"time"
 )
 
-const historySaveEvery = 30 * time.Second
+const (
+	historySaveEvery = 30 * time.Second
+	dayFormat        = "2006-01-02"
+)
 
-// record is one transcript's lifetime summary, kept for `paneboard report`.
+// record is one transcript's summary, kept for `paneboard report`. The totals are the last
+// cumulative values seen; Days holds what happened on each local date.
 type record struct {
+	recordInfo
+	Days map[string]dayStat `json:"days,omitempty"`
+}
+
+// recordInfo is the comparable part of a record: Days only moves when a total does.
+type recordInfo struct {
 	File      string        `json:"file"`
 	Agent     string        `json:"agent"`
 	Repo      string        `json:"repo"` // git root, else the pane's path
@@ -24,6 +34,15 @@ type record struct {
 	Waited    time.Duration `json:"waited,omitempty"`
 	Stuck     int           `json:"stuck,omitempty"` // times the session turned stuck
 }
+
+type dayStat struct {
+	Cost   float64       `json:"cost,omitempty"`
+	Tokens int64         `json:"tokens,omitempty"`
+	Waited time.Duration `json:"waited,omitempty"`
+	Stuck  int           `json:"stuck,omitempty"`
+}
+
+func (d dayStat) empty() bool { return d == dayStat{} }
 
 // history keeps a record per transcript file and persists them, all of them, to sessions.json.
 type history struct {
@@ -53,17 +72,20 @@ func readRecords(path string) []record {
 	return recs
 }
 
-// observe updates the record for p's transcript; call it once p.Status is set.
-func (h *history) observe(p *Pane) {
+// observe updates the record for p's transcript and puts what grew since the last look into
+// now's day; call it once p.Status is set.
+func (h *history) observe(p *Pane, now time.Time) {
 	s := p.Sess
 	if s == nil || s.File == "" {
 		return
 	}
-	old := h.recs[s.File]
-	r := record{File: s.File}
-	if old != nil {
-		r = *old
+	r := h.recs[s.File]
+	seen := r != nil
+	if !seen {
+		r = &record{recordInfo: recordInfo{File: s.File}}
+		h.recs[s.File] = r
 	}
+	before := r.recordInfo
 	r.Agent, r.Model = p.Agent, firstNonEmpty(s.Model, r.Model)
 	r.Repo = p.Path
 	if p.Git != nil {
@@ -75,20 +97,47 @@ func (h *history) observe(p *Pane) {
 			r.Started = t
 		}
 	}
-	r.LastEvent, r.Cost, r.Waited = s.LastEvent, s.Cost, s.Waited
+	r.LastEvent = s.LastEvent
 	u := s.Usage
-	if r.Tokens = u.Input + u.Output + u.CacheRead + u.CacheWrite; r.Tokens == 0 {
-		r.Tokens = s.Tokens
+	toks := u.Input + u.Output + u.CacheRead + u.CacheWrite
+	if toks == 0 {
+		toks = s.Tokens
 	}
+	today := now.Local().Format(dayFormat)
+	var d dayStat
+	switch {
+	case seen:
+		d = dayStat{Cost: grown(r.Cost, s.Cost), Tokens: grown(r.Tokens, toks), Waited: grown(r.Waited, s.Waited)}
+	case r.Started.Local().Format(dayFormat) == today:
+		d = dayStat{Cost: s.Cost, Tokens: toks, Waited: s.Waited}
+	}
+	// An older session seen for the first time is only a baseline: its past days are unknown.
+	r.Cost, r.Tokens, r.Waited = s.Cost, toks, s.Waited
 	// Only transitions this daemon saw count, so a restart does not count a stuck pane twice.
-	if prev, seen := h.status[s.File]; seen && prev != StStuck && p.Status == StStuck {
+	if prev, ok := h.status[s.File]; ok && prev != StStuck && p.Status == StStuck {
 		r.Stuck++
+		d.Stuck = 1
 	}
 	h.status[s.File] = p.Status
-	if old == nil || *old != r {
-		h.recs[s.File] = &r
+	if !d.empty() {
+		if r.Days == nil {
+			r.Days = map[string]dayStat{}
+		}
+		day := r.Days[today]
+		day.Cost += d.Cost
+		day.Tokens += d.Tokens
+		day.Waited += d.Waited
+		day.Stuck += d.Stuck
+		r.Days[today] = day
+	}
+	if !seen || r.recordInfo != before {
 		h.dirty = true
 	}
+}
+
+// grown is what a cumulative total added; a smaller total (a reset transcript) adds nothing.
+func grown[T int64 | float64 | time.Duration](prev, cur T) T {
+	return max(cur-prev, 0)
 }
 
 // save writes the records when they changed, at most every historySaveEvery.

@@ -911,6 +911,8 @@ func unsavedText(g *GitInfo) string {
 
 func tokens(n int64) string {
 	switch {
+	case n >= 999_950_000: // so 999.96M reads 1.0B, not 1000.0M
+		return fmt.Sprintf("%.1fB", float64(n)/1e9)
 	case n >= 1_000_000:
 		return fmt.Sprintf("%.1fM", float64(n)/1e6)
 	case n >= 1000:
