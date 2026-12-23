@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -186,7 +187,9 @@ func focusKitty(clientPID int) {
 		}
 		if wid := kittyWindowFor(out, clientPID); wid != 0 {
 			_ = exec.Command("kitten", "@", "--to", "unix:"+s, "focus-window", "--match", "id:"+strconv.Itoa(wid)).Run()
-			_ = exec.Command("open", "-b", "net.kovidgoyal.kitty").Run()
+			if runtime.GOOS == "darwin" {
+				_ = exec.Command("open", "-b", "net.kovidgoyal.kitty").Run()
+			}
 			return
 		}
 	}
