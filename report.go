@@ -124,14 +124,3 @@ func reportTable(b *strings.Builder, title string, m map[string]*tally) {
 		b.WriteString("\n")
 	}
 }
-
-// span is "45s", "12m", "3h05m".
-func span(d time.Duration) string {
-	switch {
-	case d < time.Minute:
-		return fmt.Sprintf("%ds", int(d.Seconds()))
-	case d < time.Hour:
-		return fmt.Sprintf("%dm", int(d.Minutes()))
-	}
-	return fmt.Sprintf("%dh%02dm", int(d.Hours()), int(d.Minutes())%60)
-}
