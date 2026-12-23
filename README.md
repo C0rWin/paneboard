@@ -21,7 +21,11 @@ It needs no setup inside the agents: no hooks, no plugins, no wrapper you have t
 
 - **Status per session**: stuck, needs you, blocked, your turn, working, done, idle. "Stuck" has real rules: a tool call with no result for too long, a model that has gone silent, or three tool errors in a row.
 - **Where each agent is**: your last request, the agent's plan with the current step, the tool it is running right now, its last reply, and session cost or tokens. Running subagents and background jobs are listed under their agent.
-- **Its repository**: branch, whether it is a linked worktree, how many files are changed, and the branch's pull request with checks and review state (through `gh`, cached).
+- **How much of the session is used up**: the model, how full its context window is, tokens by kind (input, output, cache, thinking) with the cache hit rate, how many times the context was compacted, Codex's 5-hour and weekly limits, how long the session has run, how many prompts it took, the cost per hour, and how long the agent sat finished waiting for you.
+- **What it touched**: the files the agent edited in this session, and a warning when two agents edit the same file, even from different worktrees of one repository.
+- **Its repository**: branch, linked worktree, changed files, commits ahead of and behind upstream, how far the branch trails `origin/main`, and what the session has done so far (`+3 commits · +412 −88`). The branch's pull request with checks, the names of the failing ones, review state and comments (through `gh`, cached). A finished session that left work uncommitted or unpushed gets a mark, or can be raised to "needs you".
+- **The session's diff**: `d` shows everything the agent changed since the session started, committed or not, right in the dashboard.
+- **Totals and a report**: the header adds up cost and tokens of the open sessions and names the one closest to its context limit; `paneboard report [day|week|Nd]` breaks cost, tokens, time spent waiting for you and how often agents got stuck down by agent and repository.
 - **Reply from the dashboard**: `r` opens a composer next to the agent's message. A draft you had already typed in the pane gets replaced rather than appended to, multi-line text arrives intact, and after sending you move to the next session that waits on you. Pending tool approvals can be accepted with `y`. Everything sent this way is logged; `paneboard log` shows it.
 - **Search every pane**: `f` greps the scrollback of all panes and jumps to the match in copy mode.
 - **Snooze**: `z` mutes a session for half an hour, or however long you say.
@@ -85,6 +89,7 @@ Want to look around first? `paneboard demo` runs the dashboard on made-up sessio
 | `n` | jump to the next session waiting on you |
 | `a` | mark seen: mute a waiting session until it changes |
 | `z` | snooze a session (`30m`, `2h`, minutes); `z` again wakes it |
+| `d` | the session's diff since it started; `d` or `esc` closes it |
 | `/` | filter by task, request, reply, path or status |
 | `f` | search the scrollback of every pane |
 | `ctrl+u` `ctrl+d` | scroll the pane preview |
@@ -113,6 +118,7 @@ disabled = []   # e.g. ["codex"]
 [git]
 pr = true             # ask gh for the branch's pull request; needs gh logged in
 pr_refresh = "2m"     # per branch; default branches are never queried
+unpushed = "mark"     # finished with unpushed work: mark, needs-you or off
 
 [push]                # send events to your phone; both are optional
 on = ["stuck", "needs-you"]

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Session details for every agent: model, context fill with a warning near the limit, tokens by kind and cache hit rate, compactions, Codex rate limits, duration, prompts, cost per hour, time spent waiting for you, edited files.
+- Git: ahead/behind upstream, how far the branch trails the default branch, commits and line counts since the session started, failing PR check names and review comments.
+- A warning when two agents edit the same file, across worktrees too.
+- Finished sessions with uncommitted or unpushed work get a mark; `[git] unpushed = "needs-you"` raises them instead.
+- `d` shows the session's diff since it started.
+- Header totals and `paneboard report [day|week|Nd]`.
+
 ## 0.2.1
 
 - Homebrew: paneboard is now a formula built from source instead of a cask. If you installed the cask, run `brew uninstall --cask paneboard && brew install c0rwin/tap/paneboard`.
