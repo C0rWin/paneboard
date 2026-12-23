@@ -95,6 +95,53 @@ func TestPiTranscript(t *testing.T) {
 	}
 }
 
+func TestPiTranscriptByStart(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".pi/agent/sessions/--home-dev-garden--")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
+	mk := func(name, header string, mtime time.Time) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(header+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	// A resumed session is the most recently written; A and B started 30s apart.
+	resumed := mk("2026-12-19T17-00-00-000Z_0a1b-resumed.jsonl", "{}", t0.Add(90*time.Minute))
+	a := mk("2026-12-20T08-00-03-412Z_0a1b-first.jsonl", "{}", t0.Add(10*time.Minute))
+	b := mk("2026-12-20T08-00-31-907Z_0a1b-second.jsonl", "{}", t0.Add(11*time.Minute))
+	// No timestamp in the name: the session header tells its start.
+	c := mk("renamed.jsonl", `{"type":"session","version":3,"id":"0a1b","timestamp":"2026-12-20T09:00:02.000Z","cwd":"/home/dev/garden"}`, t0.Add(65*time.Minute))
+
+	cases := []struct {
+		name    string
+		started time.Time
+		want    string
+	}{
+		{"first process", t0, a},
+		{"second process 30s later", t0.Add(30 * time.Second), b},
+		{"session just before the whole-second start", t0.Add(4 * time.Second), a},
+		{"slow startup within the window", t0.Add(-time.Minute), a},
+		{"resumed, nothing started after it", t0.Add(5 * time.Minute), resumed},
+		{"header timestamp", t0.Add(time.Hour), c},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := (piAdapter{}).Transcript(nil, "/home/dev/garden", tc.started); got != tc.want {
+				t.Fatalf("got %q, want %q", filepath.Base(got), filepath.Base(tc.want))
+			}
+		})
+	}
+}
+
 func TestPiTailer(t *testing.T) {
 	data, err := os.ReadFile("testdata/pi/session.jsonl")
 	if err != nil {

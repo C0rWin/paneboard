@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -44,12 +46,62 @@ func (piAdapter) ParseTitle(title string) (TitleState, string, bool) {
 
 func isBraille(r rune) bool { return r > 0x2800 && r <= 0x28ff }
 
-// Transcript picks the newest session written since start in pi's per-cwd directory.
+const (
+	// ps start times are whole seconds; pi creates its session a few seconds after launch.
+	piStartSlack  = 2 * time.Second
+	piStartWindow = 2 * time.Minute
+)
+
+// Transcript takes the first session started after the process, so panes in one cwd keep their
+// own; with none, it resumed one (pi -c, --resume): the newest written since start.
 func (piAdapter) Transcript(_ []string, cwd string, started time.Time) string {
 	if cwd == "" {
 		return ""
 	}
-	return newestFile(escapeGlob(piSessionDir(cwd))+"*.jsonl", started)
+	glob := escapeGlob(piSessionDir(cwd)) + "*.jsonl"
+	matches, _ := filepath.Glob(glob)
+	var best string
+	var bestStart time.Time
+	for _, m := range matches {
+		st := piSessionStart(m)
+		if st.IsZero() || st.Before(started.Add(-piStartSlack)) || st.After(started.Add(piStartWindow)) {
+			continue
+		}
+		if best == "" || st.Before(bestStart) {
+			best, bestStart = m, st
+		}
+	}
+	if best != "" {
+		return best
+	}
+	return newestFile(glob, started)
+}
+
+// piSessionStart reads the start time from the file name ("2026-12-23T10-36-47-874Z_<id>"),
+// else from the session header line.
+func piSessionStart(path string) time.Time {
+	name := filepath.Base(path)
+	if len(name) > 24 && name[24] == '_' {
+		b := []byte(name[:24])
+		b[13], b[16], b[19] = ':', ':', '.'
+		if ts, err := time.Parse(time.RFC3339Nano, string(b)); err == nil {
+			return ts
+		}
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return time.Time{}
+	}
+	defer f.Close()
+	line, _ := bufio.NewReader(f).ReadSlice('\n')
+	var h struct {
+		Type      string    `json:"type"`
+		Timestamp time.Time `json:"timestamp"`
+	}
+	if json.Unmarshal(line, &h) != nil || h.Type != "session" {
+		return time.Time{}
+	}
+	return h.Timestamp
 }
 
 // piSessionDir mirrors pi's getDefaultSessionDirPath: "--" + cwd without its leading
