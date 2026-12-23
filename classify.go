@@ -117,7 +117,7 @@ func classify(p *Pane, now time.Time) (Status, string) {
 // isWaitTool marks tools that wait on subagents or background jobs; they get the long limit.
 func isWaitTool(name string) bool {
 	switch name {
-	case "wait", "task", "Task", "Agent":
+	case "wait", "task", "Task", "Agent", "subagent":
 		return true
 	}
 	return false

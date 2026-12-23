@@ -48,7 +48,7 @@ type replyCtx struct {
 // isQuestionTool reports tools that open a question form only the pane can answer.
 func isQuestionTool(name string) bool {
 	switch name {
-	case "ask", "AskUserQuestion", "request_user_input":
+	case "ask", "AskUserQuestion", "request_user_input", "question":
 		return true
 	}
 	return false

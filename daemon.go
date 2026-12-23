@@ -43,6 +43,7 @@ type daemon struct {
 	files    map[int]string // agent pid → transcript path ("" while unknown)
 	lsofAt   time.Time
 	marks    map[string]Status
+	git      *gitCache
 	started  bool
 	failures int
 }
@@ -66,7 +67,7 @@ func runDaemon() error {
 	adapters = slices.DeleteFunc(adapters, func(a Adapter) bool { return !cfg.agentEnabled(a.Name()) })
 	exe, _ := os.Executable()
 	exeTime := modTime(exe)
-	d := &daemon{tails: map[string]Tailer{}, files: map[int]string{}, marks: map[string]Status{}}
+	d := &daemon{tails: map[string]Tailer{}, files: map[int]string{}, marks: map[string]Status{}, git: newGitCache()}
 	for {
 		if err := d.tick(time.Now()); err != nil {
 			log.Print(err)
@@ -172,6 +173,9 @@ func (d *daemon) tick(now time.Time) error {
 					break
 				}
 			}
+		}
+		if p.Agent != "" {
+			p.Git = d.git.info(p.Path, now)
 		}
 		p.Status, p.Reason = classify(&p, now)
 		if at, ok := acks[p.ID]; ok && !lastChange(&p).After(time.UnixMilli(at)) {
