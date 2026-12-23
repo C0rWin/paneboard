@@ -92,7 +92,8 @@ func (s *Session) prompt(at time.Time) {
 	}
 	s.Turns++
 	if s.TurnEnded && !s.LastTextAt.IsZero() && at.After(s.LastTextAt) {
-		s.Waited += at.Sub(s.LastTextAt)
+		// Past the idle threshold you were away, not keeping the agent waiting.
+		s.Waited += min(at.Sub(s.LastTextAt), cfg.Stuck.Idle.Duration)
 	}
 }
 
@@ -140,7 +141,12 @@ func (s *Session) ContextWindow() int64 {
 	if s.ContextMax > 0 {
 		return s.ContextMax
 	}
-	return contextWindow(s.Model)
+	w := contextWindow(s.Model)
+	// Model ids do not say when the 1M variant runs; a prompt past the table proves it.
+	if w > 0 && w < 1_000_000 && s.Context > w {
+		return 1_000_000
+	}
+	return w
 }
 
 // GitInfo is the repository state of a pane's working directory.
