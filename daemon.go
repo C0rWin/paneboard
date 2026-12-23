@@ -44,6 +44,8 @@ func runDaemon() error {
 	if err != nil {
 		return err
 	}
+	// Without a live reference the GC finalizer closes the fd and drops the flock.
+	defer lock.Close()
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		if errors.Is(err, syscall.EWOULDBLOCK) {
 			return nil
