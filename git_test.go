@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -55,7 +56,7 @@ func TestParsePR(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := PRInfo{Number: 42, State: "OPEN", Checks: "pending", Review: "CHANGES_REQUESTED", URL: "https://github.com/example/widgets/pull/42"}
-	if *pr != want {
+	if !reflect.DeepEqual(*pr, want) {
 		t.Errorf("parsePR = %+v, want %+v", *pr, want)
 	}
 	if _, err := parsePR([]byte(`not json`)); err == nil {

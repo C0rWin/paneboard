@@ -52,6 +52,95 @@ type Session struct {
 	Cost       float64   `json:"cost"`
 	Tokens     int64     `json:"tokens,omitempty"` // for agents whose transcript has tokens but no cost
 	LastEvent  time.Time `json:"last_event"`
+
+	Model       string        `json:"model,omitempty"`
+	Context     int64         `json:"context,omitempty"`     // prompt tokens of the latest request
+	ContextMax  int64         `json:"context_max,omitempty"` // window size when the transcript states it
+	Usage       Usage         `json:"usage"`                 // whole session
+	Limits      []Limit       `json:"limits,omitempty"`
+	Compactions int           `json:"compactions,omitempty"`
+	CompactedAt time.Time     `json:"compacted_at"`
+	Started     time.Time     `json:"started"`
+	Turns       int           `json:"turns,omitempty"`  // user prompts
+	Waited      time.Duration `json:"waited,omitempty"` // time the agent sat finished before the next prompt
+	Files       []string      `json:"files,omitempty"`  // edited paths as the agent wrote them, latest last
+}
+
+// Usage counts tokens Anthropic-style: Input excludes cached tokens, so OpenAI-style
+// totals need cached_input subtracted first.
+type Usage struct {
+	Input      int64 `json:"input,omitempty"`
+	Output     int64 `json:"output,omitempty"` // includes Reasoning where the agent reports both
+	CacheRead  int64 `json:"cache_read,omitempty"`
+	CacheWrite int64 `json:"cache_write,omitempty"`
+	Reasoning  int64 `json:"reasoning,omitempty"`
+}
+
+// Limit is a subscription rate-limit window, e.g. Codex's 5h and weekly ones.
+type Limit struct {
+	Name   string    `json:"name"` // "5h", "week"
+	Used   float64   `json:"used"` // percent
+	Resets time.Time `json:"resets"`
+}
+
+const maxFiles = 40
+
+// prompt records a user prompt; call it before clearing TurnEnded.
+func (s *Session) prompt(at time.Time) {
+	if s.Started.IsZero() {
+		s.Started = at
+	}
+	s.Turns++
+	if s.TurnEnded && !s.LastTextAt.IsZero() && at.After(s.LastTextAt) {
+		s.Waited += at.Sub(s.LastTextAt)
+	}
+}
+
+// addUsage adds one response's usage; its prompt size becomes the current context.
+func (s *Session) addUsage(u Usage, model string) {
+	s.Usage.Input += u.Input
+	s.Usage.Output += u.Output
+	s.Usage.CacheRead += u.CacheRead
+	s.Usage.CacheWrite += u.CacheWrite
+	s.Usage.Reasoning += u.Reasoning
+	if ctx := u.Input + u.CacheRead + u.CacheWrite; ctx > 0 {
+		s.Context = ctx
+	}
+	if model != "" {
+		s.Model = model
+	}
+}
+
+// compacted records a context compaction; the next response sets the new context size.
+func (s *Session) compacted(at time.Time) {
+	s.Compactions++
+	s.CompactedAt = at
+	s.Context = 0
+}
+
+// edited moves path to the end of Files, keeping the newest maxFiles.
+func (s *Session) edited(path string) {
+	if path == "" {
+		return
+	}
+	for i, f := range s.Files {
+		if f == path {
+			s.Files = append(s.Files[:i], s.Files[i+1:]...)
+			break
+		}
+	}
+	s.Files = append(s.Files, path)
+	if len(s.Files) > maxFiles {
+		s.Files = s.Files[len(s.Files)-maxFiles:]
+	}
+}
+
+// ContextWindow is the model's window: the transcript's own figure, else the table.
+func (s *Session) ContextWindow() int64 {
+	if s.ContextMax > 0 {
+		return s.ContextMax
+	}
+	return contextWindow(s.Model)
 }
 
 // GitInfo is the repository state of a pane's working directory.
@@ -61,6 +150,30 @@ type GitInfo struct {
 	Worktree bool    `json:"worktree,omitempty"` // a linked worktree, not the main checkout
 	Dirty    int     `json:"dirty,omitempty"`    // changed files
 	PR       *PRInfo `json:"pr,omitempty"`
+
+	Upstream   string `json:"upstream,omitempty"` // "" when the branch tracks nothing
+	Ahead      int    `json:"ahead,omitempty"`    // vs upstream
+	Behind     int    `json:"behind,omitempty"`
+	Base       string `json:"base,omitempty"` // default branch, e.g. origin/main
+	BaseBehind int    `json:"base_behind,omitempty"`
+
+	// Since the session started: SessionBase is the last commit before it.
+	SessionBase string `json:"session_base,omitempty"`
+	Commits     int    `json:"commits,omitempty"`
+	Added       int    `json:"added,omitempty"`
+	Deleted     int    `json:"deleted,omitempty"`
+}
+
+// Unsaved says whether finished work is not yet pushed: uncommitted files, commits
+// ahead of upstream, or session commits on a branch with no upstream.
+func (g *GitInfo) Unsaved() bool {
+	return g != nil && (g.Dirty > 0 || g.Ahead > 0 || (g.Upstream == "" && g.Commits > 0))
+}
+
+// Overlap is another agent pane that edited some of the same files.
+type Overlap struct {
+	Target string   `json:"target"`
+	Files  []string `json:"files"`
 }
 
 // PRInfo is the pull request for the branch, as gh reports it.
@@ -70,6 +183,10 @@ type PRInfo struct {
 	Checks string `json:"checks"` // pass, fail, pending, or "" without checks
 	Review string `json:"review"` // APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED, ""
 	URL    string `json:"url"`
+
+	Failing   []string  `json:"failing,omitempty"` // names of failed checks
+	Comments  int       `json:"comments,omitempty"`
+	CommentAt time.Time `json:"comment_at"` // latest comment or review
 }
 
 type Pane struct {
@@ -91,6 +208,7 @@ type Pane struct {
 	Snoozed    time.Time `json:"snoozed,omitempty"` // muted until then
 	Sess       *Session  `json:"session,omitempty"`
 	Git        *GitInfo  `json:"git,omitempty"`
+	Overlap    []Overlap `json:"overlap,omitempty"`
 }
 
 type State struct {
