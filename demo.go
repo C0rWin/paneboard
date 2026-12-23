@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -105,20 +107,157 @@ func newDemo(now time.Time) *demoBackend {
 	}
 	d.panes = append(d.panes, Pane{ID: "%10", Target: "lab:2.1", Window: "logs", Cmd: "tail", Path: "~/src/edge", Status: StShell, Activity: now})
 	git := map[string]*GitInfo{
-		"%1": {Branch: "billing-pg16", Worktree: true, Dirty: 7, PR: &PRInfo{Number: 470, State: "OPEN", Checks: "fail", Review: "REVIEW_REQUIRED"}},
-		"%2": {Branch: "feat/device-flow", Dirty: 2, PR: &PRInfo{Number: 477, State: "OPEN", Checks: "pending"}},
-		"%3": {Branch: "fix/checkout-flake", Worktree: true},
-		"%6": {Branch: "infra/staging-vpc", Dirty: 3},
-		"%7": {Branch: "perf/search-index", PR: &PRInfo{Number: 479, State: "OPEN", Checks: "pass", Review: "APPROVED"}},
-		"%8": {Branch: "deps/react-19", PR: &PRInfo{Number: 482, State: "OPEN", Checks: "pass", Review: "REVIEW_REQUIRED"}},
+		"%1": {Branch: "billing-pg16", Worktree: true, Dirty: 7, Upstream: "origin/billing-pg16", Ahead: 1,
+			Base: "origin/main", BaseBehind: 14, SessionBase: "3b9e0c41d2f7a8e5b6c1d0f9e8a7b6c5d4e3f2a1", Commits: 2, Added: 412, Deleted: 88,
+			PR: &PRInfo{Number: 470, State: "OPEN", Checks: "fail", Review: "REVIEW_REQUIRED",
+				Failing: []string{"e2e", "lint"}, Comments: 3, CommentAt: now.Add(-5 * time.Minute)}},
+		"%2": {Branch: "feat/device-flow", Dirty: 2, Upstream: "origin/feat/device-flow", Ahead: 1, Behind: 2, Base: "origin/main", BaseBehind: 3,
+			PR: &PRInfo{Number: 477, State: "OPEN", Checks: "pending", Comments: 1, CommentAt: now.Add(-40 * time.Minute)}},
+		"%3": {Branch: "fix/checkout-flake", Worktree: true, Dirty: 2, Base: "origin/main"},
+		"%4": {Branch: "sec/rotate-staging-token", Dirty: 1, Upstream: "origin/sec/rotate-staging-token", Base: "origin/main"},
+		"%5": {Branch: "docs/getting-started", Dirty: 1, Base: "origin/main"},
+		"%6": {Branch: "infra/staging-vpc", Dirty: 3, Base: "origin/main",
+			SessionBase: "9a41c07e5b2d3f8e1a6c4b7d0e9f2a3b5c6d7e8f", Commits: 3, Added: 286, Deleted: 41},
+		"%7": {Branch: "perf/search-index", Upstream: "origin/perf/search-index", Base: "origin/main",
+			PR: &PRInfo{Number: 479, State: "OPEN", Checks: "pass", Review: "APPROVED"}},
+		"%8": {Branch: "deps/react-19", Upstream: "origin/deps/react-19", Ahead: 2, Base: "origin/main",
+			SessionBase: "e7d2b19f4c3a5e6d8b0c1f2a3e4d5c6b7a8f9e0d", Commits: 5, Added: 1210, Deleted: 974,
+			PR: &PRInfo{Number: 482, State: "OPEN", Checks: "pass", Review: "REVIEW_REQUIRED"}},
+		"%9": {Branch: "spike/sqlite", Upstream: "origin/spike/sqlite", Base: "origin/main"},
+	}
+	codexLimits := []Limit{{Name: "5h", Used: 63, Resets: now.Add(2*time.Hour + 10*time.Minute)}, {Name: "week", Used: 21, Resets: now.Add(4 * 24 * time.Hour)}}
+	details := map[string]func(p *Pane, s *Session){
+		"%1": func(_ *Pane, s *Session) {
+			s.Model, s.Context, s.Turns, s.Waited = "claude-sonnet-4-5", 128_600, 6, 22*time.Minute
+			s.Usage = Usage{Input: 48_210, Output: 96_400, CacheRead: 11_820_000, CacheWrite: 640_000}
+			s.Compactions, s.CompactedAt, s.Started = 2, now.Add(-14*time.Minute), now.Add(-2*time.Hour-10*time.Minute)
+			s.Files = demoFiles("~/src/billing", "db/schema.sql", "db/migrate/0042_pg16.sql", "internal/store/invoices.go",
+				"internal/store/invoices_test.go", "internal/store/read_flag.go", "db/backfill_test.go")
+		},
+		"%2": func(_ *Pane, s *Session) {
+			s.Model, s.Context, s.Turns, s.Waited = "claude-opus-4-5", 174_200, 9, time.Hour+12*time.Minute
+			s.Usage = Usage{Input: 31_400, Output: 84_300, CacheRead: 9_810_000, CacheWrite: 1_150_000}
+			s.Compactions, s.CompactedAt, s.Started = 1, now.Add(-52*time.Minute), now.Add(-3*time.Hour-40*time.Minute)
+			s.Files = demoFiles("~/src/cli", "cmd/login.go", "internal/auth/device.go", "internal/auth/token.go",
+				"internal/auth/refresh.go", "internal/auth/refresh_test.go")
+		},
+		"%3": func(p *Pane, s *Session) {
+			s.Model, s.ContextMax, s.Context, s.Turns = "gpt-5-codex", 272_000, 96_300, 2
+			s.Usage = Usage{Input: 1_210_000, Output: 84_000, CacheRead: 9_800_000, Reasoning: 31_000}
+			s.Limits, s.Started = codexLimits, now.Add(-48*time.Minute)
+			s.Files = demoFiles("~/src/shop-web", "package.json", "src/checkout/PaymentFrame.tsx", "tests/e2e/checkout.spec.ts")
+			p.Overlap = []Overlap{{Target: "work:8.1", Files: demoFiles("~/src/shop-web", "src/checkout/PaymentFrame.tsx", "package.json")}}
+		},
+		"%4": func(_ *Pane, s *Session) {
+			s.Model, s.Context, s.Turns, s.Started = "claude-opus-4-5", 61_800, 3, now.Add(-time.Hour)
+			s.Usage = Usage{Input: 9_100, Output: 22_600, CacheRead: 1_420_000, CacheWrite: 210_000}
+			s.Files = demoFiles("~/src/infra", "ci/deploy.yml")
+		},
+		"%5": func(_ *Pane, s *Session) {
+			s.Model, s.Context, s.Turns, s.Started = "gemini-2.5-pro", 48_300, 4, now.Add(-35*time.Minute)
+			s.Usage = Usage{Input: 214_000, Output: 18_900, CacheRead: 96_000, Reasoning: 7_400}
+			s.Files = demoFiles("~/src/docs", "docs/getting-started.md")
+		},
+		"%6": func(_ *Pane, s *Session) {
+			s.Model, s.Context, s.Turns, s.Started = "claude-sonnet-4-5", 118_900, 5, now.Add(-time.Hour-50*time.Minute)
+			s.Usage = Usage{Input: 22_700, Output: 61_200, CacheRead: 7_310_000, CacheWrite: 520_000}
+			s.Files = demoFiles("~/src/infra", "modules/vpc/versions.tf", "modules/vpc/variables.tf", "modules/vpc/outputs.tf",
+				"modules/vpc/main.tf", "modules/vpc/subnets.tf", "modules/vpc/nat.tf", "modules/vpc/routes.tf",
+				"envs/staging/main.tf", "envs/staging/imports.tf", "envs/staging/backend.tf", "README.md")
+		},
+		"%7": func(_ *Pane, s *Session) {
+			s.Model, s.Context, s.Turns, s.Started = "claude-opus-4-5[1m]", 310_400, 3, now.Add(-time.Hour)
+			s.Usage = Usage{Input: 12_800, Output: 40_100, CacheRead: 4_960_000, CacheWrite: 380_000}
+			s.Files = demoFiles("~/src/search", "migrations/0007_trigram.sql", "internal/search/query.go", "bench/search_test.go")
+		},
+		"%8": func(p *Pane, s *Session) {
+			s.Model, s.ContextMax, s.Context, s.Turns, s.Waited = "gpt-5-codex", 272_000, 201_400, 3, 8*time.Minute
+			s.Usage = Usage{Input: 2_480_000, Output: 152_000, CacheRead: 18_300_000, Reasoning: 64_000}
+			s.Limits, s.Started = codexLimits, now.Add(-2*time.Hour)
+			s.Files = demoFiles("~/src/shop-web", "packages/ui/package.json", "packages/forms/package.json",
+				"src/checkout/PaymentFrame.tsx", "package.json", "pnpm-lock.yaml")
+			p.Overlap = []Overlap{{Target: "work:3.1", Files: demoFiles("~/src/shop-web", "package.json", "src/checkout/PaymentFrame.tsx")}}
+		},
+		"%9": func(_ *Pane, s *Session) {
+			s.Model, s.Context, s.Turns, s.Started = "gpt-5", 22_000, 2, now.Add(-4*time.Hour)
+			s.Usage = Usage{Input: 140_000, Output: 12_400, CacheRead: 510_000}
+			s.Files = demoFiles("~/src/edge", "bench/sqlite_test.go", "notes/sqlite-spike.md")
+		},
 	}
 	for i := range d.panes {
-		d.panes[i].Git = git[d.panes[i].ID]
-		if d.panes[i].ID == "%9" {
-			d.panes[i].Snoozed = now.Add(90 * time.Minute)
+		p := &d.panes[i]
+		p.Git = git[p.ID]
+		if f := details[p.ID]; f != nil {
+			f(p, p.Sess)
+		}
+		if p.ID == "%9" {
+			p.Snoozed = now.Add(90 * time.Minute)
 		}
 	}
 	return d
+}
+
+// demoFiles writes full paths under the pane's directory, the way most agents log them.
+func demoFiles(dir string, rel ...string) []string {
+	out := make([]string, len(rel))
+	for i, r := range rel {
+		out[i] = dir + "/" + r
+	}
+	return out
+}
+
+var demoUntracked = map[string][]string{
+	"%1": {"db/fixtures/invoices.csv"},
+	"%5": {"docs/img/first-login.png"},
+}
+
+// demoHunks are invented changes by file type, removed lines first.
+var demoHunks = map[string][2][]string{
+	".go":   {{"\treturn nil, fmt.Errorf(\"lookup: %w\", err)"}, {"\tif errors.Is(err, sql.ErrNoRows) {", "\t\treturn nil, ErrNotFound", "\t}", "\treturn nil, fmt.Errorf(\"lookup %s: %w\", id, err)"}},
+	".sql":  {{"CREATE INDEX invoices_customer ON invoices (customer_id);"}, {"CREATE INDEX CONCURRENTLY invoices_customer_created", "    ON invoices (customer_id, created_at DESC);"}},
+	".tsx":  {{"  await frame.waitForTimeout(500);"}, {"  await frame.waitForSelector('[data-ready=\"true\"]');"}},
+	".ts":   {{"  await page.click('#pay');"}, {"  await expect(page.locator('#pay')).toBeEnabled();", "  await page.click('#pay');"}},
+	".tf":   {{"  cidr_block = \"10.20.0.0/16\""}, {"  cidr_block           = var.cidr_block", "  enable_dns_hostnames = true"}},
+	".md":   {{"Run the installer and follow the prompts."}, {"Install with one command:", "", "    brew install acme/tap/cli"}},
+	".json": {{"    \"react\": \"^18.3.1\","}, {"    \"react\": \"^19.0.0\","}},
+	".yml":  {{"      DEPLOY_TOKEN: ${{ secrets.STAGING_TOKEN }}"}, {"      DEPLOY_TOKEN: ${{ secrets.STAGING_TOKEN_V2 }}"}},
+	".yaml": {{"  react: 18.3.1"}, {"  react: 19.0.0"}},
+}
+
+// diff invents a colored git diff from the pane's edited files.
+func (d *demoBackend) diff(p Pane) (string, error) {
+	if p.Sess == nil || len(p.Sess.Files) == 0 {
+		return joinDiff(diffBase(p.Git), "", "", nil), nil
+	}
+	c := func(code, s string) string { return "\x1b[" + code + "m" + s + "\x1b[0m" }
+	var stat, patch []string
+	adds, dels := 0, 0
+	files := make([]string, len(p.Sess.Files))
+	for i, f := range p.Sess.Files {
+		files[i] = relPath(f, p.Path)
+	}
+	slices.Sort(files)
+	for i, f := range files {
+		h, ok := demoHunks[path.Ext(f)]
+		if !ok {
+			h = demoHunks[".md"]
+		}
+		adds, dels = adds+len(h[1]), dels+len(h[0])
+		stat = append(stat, fmt.Sprintf(" %-40s | %2d %s%s", f, len(h[0])+len(h[1]),
+			c("32", strings.Repeat("+", len(h[1]))), c("31", strings.Repeat("-", len(h[0])))))
+		patch = append(patch, c("1", "diff --git a/"+f+" b/"+f), c("1", "index 3b9e0c4..8d2f1a7 100644"),
+			c("1", "--- a/"+f), c("1", "+++ b/"+f),
+			c("36", fmt.Sprintf("@@ -%d,%d +%d,%d @@", 10+i*7, len(h[0])+2, 10+i*7, len(h[1])+2)), " ")
+		for _, l := range h[0] {
+			patch = append(patch, c("31", "-"+l))
+		}
+		for _, l := range h[1] {
+			patch = append(patch, c("32", "+"+l))
+		}
+		patch = append(patch, " ")
+	}
+	stat = append(stat, fmt.Sprintf(" %d files changed, %d insertions(+), %d deletions(-)", len(p.Sess.Files), adds, dels))
+	return joinDiff(diffBase(p.Git), strings.Join(stat, "\n"), strings.Join(patch, "\n"), demoUntracked[p.ID]), nil
 }
 
 func (d *demoBackend) state() (State, error) {

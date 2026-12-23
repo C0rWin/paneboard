@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -153,7 +154,73 @@ func (m *model) header() string {
 	if age := time.Since(m.st.Updated); m.st.Updated.IsZero() || age > staleAfter {
 		h += "   " + statusBadge(StStuck) + dimStyle.Render(" daemon not responding")
 	}
+	if right := totalsText(sumTotals(m.st.Panes)); right != "" {
+		if gap := m.w - ansi.StringWidth(h) - ansi.StringWidth(right) - 1; gap >= 3 {
+			h += strings.Repeat(" ", gap) + right
+		}
+	}
 	return h
+}
+
+// totals sums the agent sessions for the header.
+type totals struct {
+	cost    float64
+	tokens  int64
+	ctx     int   // fullest context window in percent, -1 when none is known
+	ctxPane *Pane // the session it belongs to
+}
+
+func sumTotals(panes []Pane) totals {
+	t := totals{ctx: -1}
+	for i := range panes {
+		p := &panes[i]
+		if p.Agent == "" || p.Sess == nil {
+			continue
+		}
+		t.cost += p.Sess.Cost
+		t.tokens += sessionTokens(p.Sess)
+		if pct := ctxPercent(p.Sess); pct > t.ctx {
+			t.ctx, t.ctxPane = pct, p
+		}
+	}
+	return t
+}
+
+// totalsText is "$14.41 · 23.4M tok · ctx 87% AUTH".
+func totalsText(t totals) string {
+	var parts []string
+	if t.cost > 0 {
+		parts = append(parts, fmt.Sprintf("$%.2f", t.cost))
+	}
+	if t.tokens > 0 {
+		parts = append(parts, tokens(t.tokens)+" tok")
+	}
+	out := dimStyle.Render(strings.Join(parts, " · "))
+	if t.ctxPane != nil {
+		tag, _ := splitTask(t.ctxPane)
+		text := fmt.Sprintf("ctx %d%% %s", t.ctx, firstNonEmpty(tag, t.ctxPane.Target))
+		style := dimStyle
+		if t.ctx >= 80 {
+			style = lipgloss.NewStyle().Foreground(ctxColor(t.ctx)).Bold(true)
+		}
+		if len(parts) > 0 {
+			out += dimStyle.Render(" · ")
+		}
+		out += style.Render(text)
+	}
+	if len(parts) == 0 && t.ctxPane == nil {
+		return ""
+	}
+	return out
+}
+
+// sessionTokens is everything a session sent and received, cache included.
+func sessionTokens(s *Session) int64 {
+	u := s.Usage
+	if n := u.Input + u.Output + u.CacheRead + u.CacheWrite; n > 0 {
+		return n
+	}
+	return s.Tokens
 }
 
 func keys(pairs ...string) string {
@@ -190,11 +257,14 @@ func (m *model) footer() string {
 	if m.note != "" {
 		return " " + titleStyle.Render(m.note)
 	}
+	if m.diff.id != "" {
+		return keys("ctrl+u ctrl+d", "scroll diff", "d esc", "close diff", "↑↓", "select", "enter", "open")
+	}
 	scope := "all panes"
 	if !m.agentsOnly {
 		scope = "agents only"
 	}
-	return keys("↑↓", "select", "enter", "open", "r", "reply", "n", "next waiting", "/", "filter", "f", "search", "a", "seen", "z", "snooze", "tab", scope, "?", "help", "q", "quit")
+	return keys("↑↓", "select", "enter", "open", "r", "reply", "d", "diff", "n", "next waiting", "/", "filter", "f", "search", "a", "seen", "z", "snooze", "tab", scope, "?", "help", "q", "quit")
 }
 
 // ── list ────────────────────────────────────────────────────────────────────
@@ -317,6 +387,12 @@ func rowParts(p *Pane, now time.Time) (tag, title, meta string) {
 	}
 	if mark := prMark(p.Git); mark != "" {
 		meta += mark + " "
+	}
+	if showUnsaved(p) {
+		meta += lipgloss.NewStyle().Foreground(statusColor[StNeed]).Render("↑") + " "
+	}
+	if pct := ctxPercent(p.Sess); pct >= 80 {
+		meta += lipgloss.NewStyle().Foreground(ctxColor(pct)).Render(fmt.Sprintf("%d%%", pct)) + " "
 	}
 	when := age(p, now)
 	if !p.Snoozed.IsZero() {
@@ -466,15 +542,33 @@ func (m *model) detailLines(w, h int) []string {
 		meta = append(meta, "snoozed until "+p.Snoozed.Local().Format("15:04"))
 	}
 	add(statusBadge(p.Status) + "  " + dimStyle.Render(strings.Join(meta, " · ")))
+	warn := lipgloss.NewStyle().Foreground(statusColor[StNeed])
 	if g := p.Git; g != nil {
-		add(gitLine(g))
+		for _, l := range gitLines(g, now) {
+			add(ansi.Truncate(l, w, "…"))
+		}
+	}
+	for _, o := range p.Overlap {
+		add(warn.Render(ansi.Truncate(overlapText(o, p.Path), w, "…")))
+	}
+	if showUnsaved(p) {
+		add(warn.Render(ansi.Truncate("↑ "+unsavedText(p.Git), w, "…")))
 	}
 	if p.Reason != "" {
 		text(plain(p.Reason), 2, lipgloss.NewStyle().Foreground(statusColor[p.Status]))
 	}
 	composing := m.mode == modeReply && m.reply.kind == replyText
+	if m.diff.id == p.ID && !composing {
+		return append(out, m.diffBox(p, w, h-len(out))...)
+	}
 
 	if s := p.Sess; s != nil {
+		if lines := sessionLines(s, now); len(lines) > 0 {
+			section("SESSION")
+			for _, l := range lines {
+				add("  " + ansi.Truncate(l, inner, "…"))
+			}
+		}
 		if s.Goal != "" {
 			section("REQUEST")
 			text(plain(s.Goal), 3, lipgloss.NewStyle().Foreground(cFg))
@@ -530,6 +624,12 @@ func (m *model) detailLines(w, h int) []string {
 			}
 			text(plain(s.LastText), limit, lipgloss.NewStyle())
 		}
+		if len(s.Files) > 0 && !composing {
+			section(fmt.Sprintf("FILES  %d", len(s.Files)))
+			for _, f := range filesList(s.Files, p.Path, 8) {
+				add("  " + dimStyle.Render(ansi.Truncate(f, inner, "…")))
+			}
+		}
 	}
 	if composing {
 		return append(out, m.composer(w)...)
@@ -553,6 +653,262 @@ func (m *model) detailLines(w, h int) []string {
 	return append(out, box(boxTitle, lines, w)...)
 }
 
+// diffBox shows the selected pane's diff where the screen preview usually is.
+func (m *model) diffBox(p *Pane, w, h int) []string {
+	room := h - 3 // the blank line and the box borders
+	if room < 1 {
+		return nil
+	}
+	base := shortRev(diffBase(p.Git))
+	title := "diff " + p.Target + " vs " + base
+	if p.Git != nil && p.Git.SessionBase != "" {
+		title = "diff " + p.Target + " since the session started (" + base + ")"
+	}
+	lines := m.diff.lines
+	if lines == nil {
+		lines = []string{dimStyle.Render("running git diff…")}
+	}
+	m.diffTop = min(m.diffTop, max(len(lines)-room, 0))
+	end := min(m.diffTop+room, len(lines))
+	if len(lines) > room {
+		title += fmt.Sprintf("  %d–%d of %d", m.diffTop+1, end, len(lines))
+	}
+	return append([]string{""}, box(title, lines[m.diffTop:end], w)...)
+}
+
+// ── session details ─────────────────────────────────────────────────────────
+
+// ctxPercent is how full the context window is, or -1 when its size or the window is unknown.
+func ctxPercent(s *Session) int {
+	if s == nil || s.Context <= 0 {
+		return -1
+	}
+	win := s.ContextWindow()
+	if win <= 0 {
+		return -1
+	}
+	return int(s.Context * 100 / win)
+}
+
+// ctxColor warns from 80% and alarms from 90%, where agents start to compact.
+func ctxColor(pct int) lipgloss.Color {
+	switch {
+	case pct >= 90:
+		return statusColor[StStuck]
+	case pct >= 80:
+		return statusColor[StNeed]
+	}
+	return statusColor[StWorking]
+}
+
+// contextText is "ctx 142k/200k 71%", or "ctx 142k" when the window is unknown.
+func contextText(s *Session) string {
+	if s.Context <= 0 {
+		return ""
+	}
+	pct := ctxPercent(s)
+	if pct < 0 {
+		return "ctx " + tokens(s.Context)
+	}
+	return fmt.Sprintf("ctx %s/%s %d%%", tokens(s.Context), tokens(s.ContextWindow()), pct)
+}
+
+func ctxBar(pct, w int) string {
+	n := min(pct, 100) * w / 100
+	return lipgloss.NewStyle().Foreground(ctxColor(pct)).Render(strings.Repeat("▰", n)) +
+		dimStyle.Render(strings.Repeat("▱", w-n))
+}
+
+// cacheHit is the share of prompt tokens served from cache in percent, -1 without prompts.
+func cacheHit(u Usage) int {
+	all := u.Input + u.CacheRead + u.CacheWrite
+	if all <= 0 {
+		return -1
+	}
+	return int(u.CacheRead * 100 / all)
+}
+
+// usageText is "in 1.2M · out 84k · cache 9.8M (89% hit) · think 12k".
+func usageText(u Usage) string {
+	var parts []string
+	if u.Input > 0 {
+		parts = append(parts, "in "+tokens(u.Input))
+	}
+	if u.Output > 0 {
+		parts = append(parts, "out "+tokens(u.Output))
+	}
+	if u.CacheRead+u.CacheWrite > 0 {
+		parts = append(parts, fmt.Sprintf("cache %s (%d%% hit)", tokens(u.CacheRead), cacheHit(u)))
+	}
+	if u.Reasoning > 0 {
+		parts = append(parts, "think "+tokens(u.Reasoning))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// limitsText is "5h 63% resets 15:40 · week 21% resets Mon 09:00".
+func limitsText(ls []Limit, now time.Time) string {
+	var parts []string
+	for _, l := range ls {
+		pct := fmt.Sprintf("%s %.0f%%", l.Name, l.Used)
+		if l.Used >= 80 {
+			pct = lipgloss.NewStyle().Foreground(ctxColor(int(l.Used))).Render(pct)
+		}
+		if !l.Resets.IsZero() {
+			pct += dimStyle.Render(" resets " + resetText(l.Resets, now))
+		}
+		parts = append(parts, pct)
+	}
+	return strings.Join(parts, dimStyle.Render(" · "))
+}
+
+func resetText(t, now time.Time) string {
+	if t.Sub(now) < 24*time.Hour {
+		return t.Local().Format("15:04")
+	}
+	return t.Local().Format("Mon 15:04")
+}
+
+// tempoText is "1h40m · 12 turns · $2.10/h · waited 1h12m".
+func tempoText(s *Session, now time.Time) string {
+	var parts []string
+	var d time.Duration
+	if !s.Started.IsZero() {
+		d = now.Sub(s.Started)
+		parts = append(parts, span(d))
+	}
+	if s.Turns > 0 {
+		parts = append(parts, plural(s.Turns, "turn"))
+	}
+	if s.Cost > 0 && d >= time.Minute {
+		parts = append(parts, fmt.Sprintf("$%.2f/h", s.Cost/d.Hours()))
+	}
+	if s.Waited >= time.Minute {
+		parts = append(parts, "waited "+span(s.Waited))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// span is a duration to the minute: "45s", "14m", "1h12m", "3d".
+func span(d time.Duration) string {
+	switch {
+	case d < time.Hour:
+		return ago(d)
+	case d < 48*time.Hour:
+		if m := int(d.Minutes()) % 60; m > 0 {
+			return fmt.Sprintf("%dh%dm", int(d.Hours()), m)
+		}
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	}
+	return ago(d)
+}
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return fmt.Sprintf("%d %ss", n, word)
+}
+
+// sessionLines is the SESSION block: model and context, tokens, rate limits, tempo.
+func sessionLines(s *Session, now time.Time) []string {
+	sep := dimStyle.Render(" · ")
+	var head []string
+	if s.Model != "" {
+		head = append(head, titleStyle.Render(s.Model))
+	}
+	if c := contextText(s); c != "" {
+		if pct := ctxPercent(s); pct >= 0 {
+			style := dimStyle
+			if pct >= 80 {
+				style = lipgloss.NewStyle().Foreground(ctxColor(pct)).Bold(true)
+			}
+			c = style.Render(c) + " " + ctxBar(pct, 10)
+		} else {
+			c = dimStyle.Render(c)
+		}
+		head = append(head, c)
+	}
+	if s.Compactions > 0 {
+		c := fmt.Sprintf("compacted %d×", s.Compactions)
+		if !s.CompactedAt.IsZero() {
+			c += " · " + ago(now.Sub(s.CompactedAt)) + " ago"
+		}
+		head = append(head, dimStyle.Render(c))
+	}
+	var out []string
+	if len(head) > 0 {
+		out = append(out, strings.Join(head, sep))
+	}
+	if u := usageText(s.Usage); u != "" {
+		out = append(out, dimStyle.Render(u))
+	}
+	if l := limitsText(s.Limits, now); l != "" {
+		out = append(out, l)
+	}
+	if t := tempoText(s, now); t != "" {
+		out = append(out, dimStyle.Render(t))
+	}
+	return out
+}
+
+// relPath shows a file relative to the pane's directory when it lies inside it.
+func relPath(f, base string) string {
+	sf := shortPath(filepath.Clean(f))
+	if base == "" {
+		return sf
+	}
+	sb := strings.TrimSuffix(shortPath(filepath.Clean(base)), "/")
+	if r, ok := strings.CutPrefix(sf, sb+"/"); ok {
+		return r
+	}
+	return sf
+}
+
+// filesList is the newest limit edited files, newest first, then "+N more".
+func filesList(files []string, base string, limit int) []string {
+	var out []string
+	for i := len(files) - 1; i >= 0 && len(out) < limit; i-- {
+		out = append(out, relPath(files[i], base))
+	}
+	if n := len(files) - limit; n > 0 {
+		out = append(out, fmt.Sprintf("+%d more", n))
+	}
+	return out
+}
+
+// overlapText is "⚠ also edited in work:3.1: api/auth.go, +2".
+func overlapText(o Overlap, base string) string {
+	s := "⚠ also edited in " + o.Target
+	if len(o.Files) > 0 {
+		s += ": " + relPath(o.Files[0], base)
+	}
+	if len(o.Files) > 1 {
+		s += fmt.Sprintf(", +%d", len(o.Files)-1)
+	}
+	return s
+}
+
+// showUnsaved flags finished work that is not pushed yet.
+func showUnsaved(p *Pane) bool {
+	return cfg.Git.Unpushed != "off" && (p.Status == StDone || p.Status == StTurn) && p.Git.Unsaved()
+}
+
+// unsavedText is "3 files uncommitted · 2 commits not pushed".
+func unsavedText(g *GitInfo) string {
+	var parts []string
+	if g.Dirty > 0 {
+		parts = append(parts, plural(g.Dirty, "file")+" uncommitted")
+	}
+	switch {
+	case g.Ahead > 0:
+		parts = append(parts, plural(g.Ahead, "commit")+" not pushed")
+	case g.Upstream == "" && g.Commits > 0:
+		parts = append(parts, plural(g.Commits, "commit")+" not pushed, no upstream")
+	}
+	return strings.Join(parts, " · ")
+}
+
 func tokens(n int64) string {
 	switch {
 	case n >= 1_000_000:
@@ -563,26 +919,61 @@ func tokens(n int64) string {
 	return fmt.Sprint(n)
 }
 
-// gitLine is "⎇ branch (worktree) · 3 changed · PR #12 open · checks ✓ · approved".
-func gitLine(g *GitInfo) string {
-	parts := []string{"⎇ " + g.Branch}
+// gitLines are "⎇ branch (worktree) · ↑2 ↓1 · 3 changed · +3 commits · +412 −88 · behind
+// origin/main by 14" and, with a PR, "PR #12 open · checks ✗ e2e · approved · 2 comments".
+func gitLines(g *GitInfo, now time.Time) []string {
+	sep := dimStyle.Render(" · ")
+	head := "⎇ " + g.Branch
 	if g.Worktree {
-		parts[0] += " (worktree)"
+		head += " (worktree)"
+	}
+	parts := []string{dimStyle.Render(head)}
+	var sync []string
+	if g.Ahead > 0 {
+		sync = append(sync, fmt.Sprintf("↑%d", g.Ahead))
+	}
+	if g.Behind > 0 {
+		sync = append(sync, fmt.Sprintf("↓%d", g.Behind))
+	}
+	if len(sync) > 0 {
+		parts = append(parts, dimStyle.Render(strings.Join(sync, " ")))
 	}
 	if g.Dirty > 0 {
-		parts = append(parts, fmt.Sprintf("%d changed", g.Dirty))
+		parts = append(parts, dimStyle.Render(fmt.Sprintf("%d changed", g.Dirty)))
 	}
-	line := dimStyle.Render(strings.Join(parts, " · "))
-	if pr := g.PR; pr != nil {
-		line += dimStyle.Render(fmt.Sprintf(" · PR #%d %s", pr.Number, strings.ToLower(pr.State)))
-		if pr.Checks != "" {
-			line += dimStyle.Render(" · checks ") + prMark(g)
-		}
-		if pr.Review != "" {
-			line += dimStyle.Render(" · " + strings.ToLower(strings.ReplaceAll(pr.Review, "_", " ")))
+	if g.Commits > 0 {
+		parts = append(parts, dimStyle.Render("+"+plural(g.Commits, "commit")))
+	}
+	if g.Added+g.Deleted > 0 {
+		parts = append(parts, lipgloss.NewStyle().Foreground(statusColor[StWorking]).Render(fmt.Sprintf("+%d", g.Added))+" "+
+			lipgloss.NewStyle().Foreground(statusColor[StStuck]).Render(fmt.Sprintf("−%d", g.Deleted)))
+	}
+	if g.Base != "" && g.BaseBehind >= 10 {
+		parts = append(parts, lipgloss.NewStyle().Foreground(statusColor[StNeed]).Render(fmt.Sprintf("behind %s by %d", g.Base, g.BaseBehind)))
+	}
+	lines := []string{strings.Join(parts, sep)}
+	pr := g.PR
+	if pr == nil {
+		return lines
+	}
+	line := dimStyle.Render(fmt.Sprintf("PR #%d %s", pr.Number, strings.ToLower(pr.State)))
+	if pr.Checks != "" {
+		line += sep + dimStyle.Render("checks ") + prMark(g)
+		if len(pr.Failing) > 0 {
+			line += " " + lipgloss.NewStyle().Foreground(statusColor[StStuck]).Render(strings.Join(pr.Failing, ", "))
 		}
 	}
-	return line
+	if pr.Review != "" {
+		line += sep + dimStyle.Render(strings.ToLower(strings.ReplaceAll(pr.Review, "_", " ")))
+	}
+	if pr.Comments > 0 {
+		c := plural(pr.Comments, "comment")
+		if !pr.CommentAt.IsZero() {
+			c += " · latest " + ago(now.Sub(pr.CommentAt)) + " ago"
+		}
+		line += sep + dimStyle.Render(c)
+	}
+	return append(lines, line)
 }
 
 func (m *model) composer(w int) []string {
@@ -601,12 +992,13 @@ var helpRows = [][2]string{
 	{"↑↓ j k, wheel", "move selection"},
 	{"enter, click", "open the pane (click the selected row)"},
 	{"r", "reply: write to the agent, approve, or open its question"},
+	{"d", "diff of the session's changes in the preview (d or esc closes)"},
 	{"n", "jump to the next session waiting on you"},
 	{"a", "mark seen: quiet a waiting session until it changes"},
 	{"z", "snooze a session for a while (z again wakes it)"},
 	{"/", "filter by anything: task, request, reply, path, status"},
 	{"f", "search the scrollback of every pane"},
-	{"ctrl+u ctrl+d", "scroll the screen preview (or wheel over it)"},
+	{"ctrl+u ctrl+d", "scroll the screen preview or diff (or wheel over it)"},
 	{"tab", "show or hide plain shell panes"},
 	{"q esc", "quit"},
 	{"", ""},

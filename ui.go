@@ -104,6 +104,8 @@ type model struct {
 	ta         textarea.Model
 	reply      replyCtx
 	be         backend
+	diff       diffMsg // shown in place of the screen while diff.id is selected
+	diffTop    int     // first diff line on screen
 }
 
 // backend is where the dashboard reads state and acts: tmux plus the daemon, or the demo.
@@ -118,6 +120,7 @@ type backend interface {
 	record(a action) error
 	canJump() bool
 	adapter(name string) Adapter
+	diff(p Pane) (string, error)
 }
 
 type liveBackend struct{}
@@ -224,6 +227,9 @@ func (m *model) syncSel() {
 	if len(m.view) > 0 {
 		m.selID = m.st.Panes[m.view[m.cur]].ID
 	}
+	if m.diff.id != "" && m.diff.id != m.selID {
+		m.diff = diffMsg{}
+	}
 }
 
 func haystack(p *Pane) string {
@@ -269,8 +275,34 @@ func (m *model) previewCmd() tea.Cmd {
 
 // scrollPreview moves the screen preview into scrollback; d > 0 goes back in history.
 func (m *model) scrollPreview(d int) tea.Cmd {
+	if m.diff.id != "" {
+		m.diffTop = max(m.diffTop-d, 0)
+		return nil
+	}
 	m.scroll = max(m.scroll+d, 0)
 	return m.previewCmd()
+}
+
+// toggleDiff opens the selected agent's diff in the preview area, or closes it.
+func (m *model) toggleDiff() tea.Cmd {
+	p := m.selected()
+	switch {
+	case m.diff.id != "":
+		m.diff = diffMsg{}
+		return nil
+	case p == nil || p.Agent == "":
+		m.note = "not an agent session"
+		return nil
+	case p.Git == nil:
+		m.note = "no git repository at " + shortPath(p.Path)
+		return nil
+	}
+	m.diff, m.diffTop = diffMsg{id: p.ID}, 0
+	be, pane := m.be, *p
+	return func() tea.Msg {
+		text, err := be.diff(pane)
+		return diffMsg{id: pane.ID, lines: diffLines(text), err: err}
+	}
 }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -285,6 +317,16 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(tick(), m.previewCmd())
 	case previewMsg:
 		m.preview = msg
+		return m, nil
+	case diffMsg:
+		if msg.id != m.diff.id {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.diff, m.note = diffMsg{}, "diff: "+msg.err.Error()
+			return m, nil
+		}
+		m.diff = msg
 		return m, nil
 	case searchMsg:
 		m.hits, m.texts, m.query, m.hcur, m.htop = msg.hits, msg.texts, msg.query, 0, 0
@@ -329,6 +371,10 @@ func (m *model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "q":
 		return m, tea.Quit
 	case "esc":
+		if m.diff.id != "" {
+			m.diff = diffMsg{}
+			return m, nil
+		}
 		if m.filter != "" {
 			m.filter = ""
 			m.refreshView()
@@ -357,6 +403,8 @@ func (m *model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.startInput(modeSearchInput, m.query)
 	case "r":
 		return m, m.startReply()
+	case "d":
+		return m, m.toggleDiff()
 	case "n":
 		m.nextWaiting("")
 	case "a":
