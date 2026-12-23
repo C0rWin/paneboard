@@ -9,26 +9,26 @@ import (
 	"time"
 )
 
-// reportWindow parses day, week or <N>d into how far back the report looks.
-func reportWindow(arg string) (time.Duration, error) {
+// reportDays parses day, week or <N>d into how many calendar days, today included, to report.
+func reportDays(arg string) (int, error) {
 	switch arg {
 	case "", "day":
-		return 24 * time.Hour, nil
+		return 1, nil
 	case "week":
-		return 7 * 24 * time.Hour, nil
+		return 7, nil
 	}
 	if n, err := strconv.Atoi(strings.TrimSuffix(arg, "d")); err == nil && n > 0 && strings.HasSuffix(arg, "d") {
-		return time.Duration(n) * 24 * time.Hour, nil
+		return n, nil
 	}
 	return 0, errors.New("report window must be day, week or <N>d")
 }
 
 func runReport(arg string) error {
-	window, err := reportWindow(arg)
+	days, err := reportDays(arg)
 	if err != nil {
 		return err
 	}
-	fmt.Print(report(readRecords(historyPath()), window, time.Now()))
+	fmt.Print(report(readRecords(historyPath()), days, time.Now()))
 	return nil
 }
 
@@ -41,25 +41,35 @@ type tally struct {
 	stuck    int
 }
 
-func (t *tally) add(r *record) {
+func (t *tally) add(d dayStat) {
 	t.sessions++
-	t.cost += r.Cost
-	t.tokens += r.Tokens
-	t.waited += r.Waited
-	t.stuck += r.Stuck
+	t.cost += d.Cost
+	t.tokens += d.Tokens
+	t.waited += d.Waited
+	t.stuck += d.Stuck
 }
 
-// report sums the records whose last event falls within window before now.
-func report(recs []record, window time.Duration, now time.Time) string {
-	from := now.Add(-window)
+// report sums each record's day buckets from the last days calendar days, today included.
+func report(recs []record, days int, now time.Time) string {
+	now = now.Local()
+	from, to := now.AddDate(0, 0, 1-days).Format(dayFormat), now.Format(dayFormat)
 	var total tally
 	agents, repos := map[string]*tally{}, map[string]*tally{}
 	for i := range recs {
 		r := &recs[i]
-		if r.LastEvent.Before(from) || r.LastEvent.After(now) {
+		var sum dayStat
+		for day, d := range r.Days {
+			if day >= from && day <= to {
+				sum.Cost += d.Cost
+				sum.Tokens += d.Tokens
+				sum.Waited += d.Waited
+				sum.Stuck += d.Stuck
+			}
+		}
+		if sum.empty() {
 			continue
 		}
-		total.add(r)
+		total.add(sum)
 		for _, g := range []struct {
 			m   map[string]*tally
 			key string
@@ -69,11 +79,15 @@ func report(recs []record, window time.Duration, now time.Time) string {
 				t = &tally{name: g.key}
 				g.m[g.key] = t
 			}
-			t.add(r)
+			t.add(sum)
 		}
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "last %s: ", windowName(window))
+	if days == 1 {
+		b.WriteString("today: ")
+	} else {
+		fmt.Fprintf(&b, "last %d days: ", days)
+	}
 	if total.sessions == 0 {
 		b.WriteString("no sessions\n")
 		return b.String()
@@ -83,13 +97,6 @@ func report(recs []record, window time.Duration, now time.Time) string {
 	reportTable(&b, "agent", agents)
 	reportTable(&b, "repo", repos)
 	return b.String()
-}
-
-func windowName(d time.Duration) string {
-	if days := int(d / (24 * time.Hour)); days != 1 {
-		return fmt.Sprintf("%d days", days)
-	}
-	return "24h"
 }
 
 // reportTable prints one row per key, costliest first: name left-aligned, numbers right.

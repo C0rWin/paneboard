@@ -183,7 +183,7 @@ func (d *daemon) tick(now time.Time) error {
 			p.Git = d.git.info(p.Path, since, now)
 		}
 		p.Status, p.Reason = classify(&p, now)
-		d.hist.observe(&p)
+		d.hist.observe(&p, now)
 		if at, ok := acks[p.ID]; ok && !lastChange(&p).After(time.UnixMilli(at)) {
 			p.Acked = true
 		}
