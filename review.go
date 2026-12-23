@@ -388,7 +388,12 @@ func (liveBackend) reviewCmd(dir string, args []string) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, errNoTuicr
 	}
-	cmd := exec.Command(bin, append([]string{"--no-update-check"}, args...)...)
+	// tuicr's default follows the macOS appearance, not the terminal it draws in.
+	appearance := "light"
+	if darkTheme {
+		appearance = "dark"
+	}
+	cmd := exec.Command(bin, append([]string{"--no-update-check", "--appearance", appearance}, args...)...)
 	cmd.Dir = dir
 	return cmd, nil
 }

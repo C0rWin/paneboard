@@ -442,8 +442,8 @@ func TestReviewPicksRepo(t *testing.T) {
 	}
 	m.syncSel()
 	p := m.selected()
-	a := &GitInfo{Root: "/w/worktrees/feat-a", Files: 2, SessionBase: "b1", Commits: 1}
-	b := &GitInfo{Root: "/w/worktrees/feat-b", Files: 1, Dirty: 3}
+	a := &GitInfo{Root: "/w/worktrees/feat-a", Branch: "fix/a", Files: 2, SessionBase: "b1", Commits: 1}
+	b := &GitInfo{Root: "/w/worktrees/feat-b", Branch: "fix/b", Files: 1, Dirty: 3}
 	p.Path, p.Git, p.Repos = "/w", a, []*GitInfo{a, b}
 	f.repos = map[string]*GitInfo{a.Root: a, b.Root: b}
 	press := func(k string) tea.Cmd {
@@ -454,14 +454,22 @@ func TestReviewPicksRepo(t *testing.T) {
 	if cmd := press("R"); cmd != nil || m.mode != modeReviewRepo {
 		t.Fatalf("R should ask for the repository first, mode %v", m.mode)
 	}
-	if got := ansi.Strip(m.footer()); !strings.Contains(got, "review:  [1] feat-a · 2 files  [2] feat-b · 1 file  esc") {
-		t.Errorf("prompt = %q", got)
+	view := ansi.Strip(m.View())
+	for _, want := range []string{"REVIEW WHICH REPOSITORY?", "▶ 1  feat-a  ⎇ fix/a · 2 files", "  2  feat-b  ⎇ fix/b · 1 file", "/w/worktrees/feat-a"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("picker lacks %q:\n%s", want, view)
+		}
 	}
 	if press("7") != nil || m.mode != modeReviewRepo {
 		t.Error("a number past the list should be ignored")
 	}
-	if cmd := press("2"); cmd == nil || f.dirs[0] != b.Root || strings.Join(f.args[0], " ") != "-w" {
-		t.Fatalf("2 should review feat-b's working tree, got %v in %v", f.args, f.dirs)
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if view := ansi.Strip(m.View()); !strings.Contains(view, "▶ 2  feat-b") || !strings.Contains(view, "/w/worktrees/feat-b") {
+		t.Errorf("down should move to feat-b and stop at the end:\n%s", view)
+	}
+	if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); cmd == nil || f.dirs[0] != b.Root || strings.Join(f.args[0], " ") != "-w" {
+		t.Fatalf("enter should review feat-b's working tree, got %v in %v", f.args, f.dirs)
 	}
 
 	f.res = reviewResult{text: "x", prefill: "x", round: reviewRound{Head: "h1", Comments: 1, IDs: []string{"c1"}}}
@@ -491,6 +499,24 @@ func TestReviewDemo(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("R")})
 	if m.note != "review: tuicr does not run in the demo" {
 		t.Errorf("demo note = %q", m.note)
+	}
+}
+
+// TestReviewAppearance: tuicr follows the dashboard's palette, not the macOS appearance.
+func TestReviewAppearance(t *testing.T) {
+	if _, err := exec.LookPath("tuicr"); err != nil {
+		t.Skip("tuicr not installed")
+	}
+	t.Cleanup(func() { applyTheme("dark", nil) })
+	for _, theme := range []string{"light", "dark"} {
+		applyTheme(theme, nil)
+		cmd, err := (liveBackend{}).reviewCmd(t.TempDir(), []string{"-w"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(cmd.Args[1:], " "); got != "--no-update-check --appearance "+theme+" -w" {
+			t.Errorf("%s theme: tuicr args %q", theme, got)
+		}
 	}
 }
 

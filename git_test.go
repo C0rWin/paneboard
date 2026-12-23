@@ -601,15 +601,57 @@ func TestSessionRepos(t *testing.T) {
 	if ran || len(repos) != 2 {
 		t.Fatalf("repos = %d (git ran: %v), want 2 without git", len(repos), ran)
 	}
-	if repos[0].Root != wt || repos[0].Files != 2 || !repos[0].Worktree {
+	if repos[0].Root != wt || repos[0].Files != 2 || !repos[0].Worktree || repos[0].Branch != "feature" {
 		t.Errorf("newest = %+v, want the worktree with 2 files", *repos[0])
 	}
-	if repos[1].Root != top || repos[1].Files != 1 || repos[1].Worktree {
+	if repos[1].Root != top || repos[1].Files != 1 || repos[1].Worktree || repos[1].Branch != "main" {
 		t.Errorf("second = %+v, want the main checkout with 1 file", *repos[1])
 	}
 	// The common dir must match git's, or worktrees of one repository would not be grouped.
 	if want := settle(newGitCache(), wt, now).Common; repos[0].Common != want || repos[1].Common != want {
 		t.Errorf("common = %q / %q, want %q", repos[0].Common, repos[1].Common, want)
+	}
+}
+
+// TestSessRebased: a branch rebased onto the default branch during the session counts
+// only its own commits, not the default branch's that came with the rebase.
+func TestSessRebased(t *testing.T) {
+	tmp, git, write := gitEnv(t)
+	t0 := time.Date(2026, 12, 23, 8, 0, 0, 0, time.UTC)
+	commit := func(dir, file string, at time.Time) {
+		t.Setenv("GIT_AUTHOR_DATE", at.Format(time.RFC3339))
+		t.Setenv("GIT_COMMITTER_DATE", at.Format(time.RFC3339))
+		write(filepath.Join(dir, file), file+"\n")
+		git(dir, "add", ".")
+		git(dir, "commit", "-q", "-m", file)
+	}
+	up := filepath.Join(tmp, "up")
+	git(tmp, "init", "-q", "-b", "main", up)
+	commit(up, "c1", t0)
+	w := filepath.Join(tmp, "w")
+	git(tmp, "clone", "-q", up, w)
+	git(w, "switch", "-q", "-c", "feature")
+	since := t0.Add(time.Hour)
+	commit(w, "f1", t0.Add(2*time.Hour))
+	commit(up, "c2", t0.Add(3*time.Hour))
+	git(w, "fetch", "-q")
+	t.Setenv("GIT_COMMITTER_DATE", t0.Add(4*time.Hour).Format(time.RFC3339))
+	git(w, "rebase", "-q", "origin/main")
+
+	g := settle(newGitCache(), w, t0)
+	if fork := forkRef(g); fork != "origin/main" {
+		t.Fatalf("forkRef = %q, want origin/main (base %q, branch %q)", fork, g.Base, g.Branch)
+	}
+	c := newGitCache()
+	if st := c.readSess(w, since, ""); st.commits != 2 {
+		t.Errorf("without the fork: %d commits, want 2 (c2 and f1)", st.commits)
+	}
+	st := c.readSess(w, since, "origin/main")
+	if st.commits != 1 || st.base != git(w, "rev-parse", "origin/main") {
+		t.Errorf("rebased: %d commits from %s, want 1 from origin/main", st.commits, st.base)
+	}
+	if forkRef(&GitInfo{Base: "origin/main", Branch: "main"}) != "" {
+		t.Error("on the default branch its own pushed commits must stay in the session")
 	}
 }
 

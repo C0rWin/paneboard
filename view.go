@@ -93,6 +93,8 @@ func (m *model) View() string {
 		left, right = m.listLines(lw, bodyH), helpLines(rw)
 	case m.mode == modeResults:
 		left, right = m.resultLines(lw, bodyH), m.contextLines(rw, bodyH)
+	case m.mode == modeReviewRepo:
+		left, right = m.listLines(lw, bodyH), m.repoPickLines(rw)
 	default:
 		left, right = m.listLines(lw, bodyH), m.detailLines(rw, bodyH)
 	}
@@ -256,7 +258,7 @@ func (m *model) footer() string {
 	case modeReviewChoice:
 		return " " + titleStyle.Render(m.reviewPrompt())
 	case modeReviewRepo:
-		return " " + titleStyle.Render(m.repoPrompt())
+		return keys("↑↓", "select", "enter", "review", fmt.Sprintf("1-%d", len(m.review.repos)), "pick", "esc", "cancel")
 	}
 	if m.note != "" {
 		return " " + titleStyle.Render(m.note)
@@ -1022,6 +1024,33 @@ func reposLine(p *Pane) string {
 		return "repo: " + shortPath(p.Repos[0].Root)
 	}
 	return "repos: " + strings.Join(parts, " · ")
+}
+
+// repoPickLines lists the repositories the session edited, newest edit first, in place of
+// the details.
+func (m *model) repoPickLines(w int) []string {
+	out := []string{sectionStyle.Render("REVIEW WHICH REPOSITORY?"), dimStyle.Render("the session edited files in several; newest edit first"), ""}
+	nameW := 0
+	for _, g := range m.review.repos {
+		nameW = max(nameW, ansi.StringWidth(filepath.Base(g.Root)))
+	}
+	nameW = min(nameW, w/2)
+	for i, g := range m.review.repos {
+		var info []string
+		if g.Branch != "" {
+			info = append(info, "⎇ "+g.Branch)
+		}
+		if g.Files > 0 {
+			info = append(info, plural(g.Files, "file"))
+		}
+		name := padCells(ansi.Truncate(filepath.Base(g.Root), nameW, "…"), nameW)
+		mark := "  "
+		if i == m.review.cur {
+			mark, name = sectionStyle.Render("▶ "), titleStyle.Render(name)
+		}
+		out = append(out, fmt.Sprintf("%s%d  %s  %s", mark, i+1, name, dimStyle.Render(strings.Join(info, " · "))))
+	}
+	return append(out, "", dimStyle.Render(shortPath(m.review.repos[m.review.cur].Root)))
 }
 
 // within says whether path is root or below it.

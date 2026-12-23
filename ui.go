@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -120,6 +119,7 @@ type model struct {
 // what came after the last round; repos are offered first when the session edited several.
 type reviewChoice struct {
 	repos          []*GitInfo
+	cur            int // highlighted repository
 	job            reviewJob
 	all, fresh     reviewRange
 	allOK, freshOK bool
@@ -363,33 +363,30 @@ func (m *model) startReview() tea.Cmd {
 }
 
 func (m *model) updateReviewRepo(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	k := msg.String()
-	if k == "esc" {
+	pick := -1
+	switch k := msg.String(); k {
+	case "esc":
 		m.mode = modeList
 		return m, nil
+	case "up", "k":
+		m.review.cur = max(m.review.cur-1, 0)
+	case "down", "j":
+		m.review.cur = min(m.review.cur+1, len(m.review.repos)-1)
+	case "enter":
+		pick = m.review.cur
+	default:
+		if n, err := strconv.Atoi(k); err == nil && n >= 1 && n <= len(m.review.repos) {
+			pick = n - 1
+		}
 	}
-	n, err := strconv.Atoi(k)
-	if err != nil || n < 1 || n > len(m.review.repos) {
+	if pick < 0 {
 		return m, nil
 	}
 	m.mode = modeList
 	if p := m.selected(); p != nil {
-		return m, m.reviewIn(p, m.review.repos[n-1].Root)
+		return m, m.reviewIn(p, m.review.repos[pick].Root)
 	}
 	return m, nil
-}
-
-// repoPrompt lists the repositories the session edited, newest edit first.
-func (m *model) repoPrompt() string {
-	parts := []string{"review:"}
-	for i, g := range m.review.repos {
-		s := fmt.Sprintf("[%d] %s", i+1, filepath.Base(g.Root))
-		if g.Files > 0 {
-			s += " · " + plural(g.Files, "file")
-		}
-		parts = append(parts, s)
-	}
-	return strings.Join(append(parts, "esc"), "  ")
 }
 
 // reviewIn reviews the session's changes in the repository at root; after a first round

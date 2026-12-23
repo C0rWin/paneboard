@@ -36,6 +36,9 @@ var (
 	titleStyle   lipgloss.Style
 )
 
+// darkTheme is the resolved palette, passed on to tools the dashboard starts.
+var darkTheme bool
+
 func init() { applyTheme("dark", nil) }
 
 // applyTheme picks dark or light ("auto" asks the terminal for its background) and applies
@@ -50,6 +53,7 @@ func applyTheme(name string, overrides map[string]string) {
 			name = "light"
 		}
 	}
+	darkTheme = strings.ToLower(name) == "dark"
 	p := palette{}
 	for k, v := range palettes[strings.ToLower(name)] {
 		p[k] = v

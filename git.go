@@ -45,10 +45,10 @@ type gitCache struct {
 }
 
 // rootEntry is the checkout holding a directory: the nearest ancestor with .git ("" when
-// none) and the git common dir it shares with its worktrees.
+// none), the git common dir it shares with its worktrees, and its branch.
 type rootEntry struct {
-	top, common string
-	at          time.Time
+	top, common, branch string
+	at                  time.Time
 }
 
 type repoEntry struct {
@@ -113,7 +113,8 @@ func (c *gitCache) toplevel(dir string, now time.Time) rootEntry {
 			if real, err := filepath.EvalSymlinks(d); err == nil {
 				d = real
 			}
-			e.top, e.common = d, gitCommon(d)
+			gitdir, common := gitDirs(d)
+			e.top, e.common, e.branch = d, common, headBranch(gitdir)
 			break
 		}
 		parent := filepath.Dir(d)
@@ -128,37 +129,52 @@ func (c *gitCache) toplevel(dir string, now time.Time) rootEntry {
 	return *e
 }
 
-// gitCommon is the common dir of the checkout at top: .git itself, or for a linked
-// worktree the main repository's .git named by its commondir file.
-func gitCommon(top string) string {
+// gitDirs reads the git dir of the checkout at top and the common dir it shares: both are
+// .git itself, or for a linked worktree its own dir and the main repository's .git.
+func gitDirs(top string) (gitdir, common string) {
 	dot := filepath.Join(top, ".git")
 	b, err := os.ReadFile(dot)
 	if err != nil {
-		return dot // a directory
+		return dot, dot // a directory
 	}
 	gitdir, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir: ")
 	if !ok {
-		return ""
+		return "", ""
 	}
 	if !filepath.IsAbs(gitdir) {
 		gitdir = filepath.Join(top, gitdir)
 	}
+	gitdir = filepath.Clean(gitdir)
 	cd, err := os.ReadFile(filepath.Join(gitdir, "commondir"))
 	if err != nil {
-		return filepath.Clean(gitdir) // a submodule: a repository of its own
+		return gitdir, gitdir // a submodule: a repository of its own
 	}
-	common := strings.TrimSpace(string(cd))
+	common = strings.TrimSpace(string(cd))
 	if !filepath.IsAbs(common) {
 		common = filepath.Join(gitdir, common)
 	}
 	if real, err := filepath.EvalSymlinks(common); err == nil {
-		return real
+		return gitdir, real
 	}
-	return filepath.Clean(common)
+	return gitdir, filepath.Clean(common)
+}
+
+// headBranch reads the checked-out branch from HEAD, or a short hash when detached.
+func headBranch(gitdir string) string {
+	b, err := os.ReadFile(filepath.Join(gitdir, "HEAD"))
+	if err != nil {
+		return ""
+	}
+	head := strings.TrimSpace(string(b))
+	if ref, ok := strings.CutPrefix(head, "ref: refs/heads/"); ok {
+		return ref
+	}
+	return head[:min(len(head), 7)]
 }
 
 // sessionRepos lists the checkouts holding the session's edited files, newest edit first,
-// with how many of those files each holds; only Root, Common, Worktree and Files are set.
+// with how many of those files each holds; only Root, Common, Branch, Worktree and Files
+// are set.
 // Relative paths resolve against the pane path.
 func (c *gitCache) sessionRepos(path string, files []string, now time.Time) []*GitInfo {
 	var repos []*GitInfo
@@ -174,7 +190,7 @@ func (c *gitCache) sessionRepos(path string, files []string, now time.Time) []*G
 			repos[i].Files++
 			continue
 		}
-		repos = append(repos, &GitInfo{Root: r.top, Common: r.common, Worktree: r.common != filepath.Join(r.top, ".git"), Files: 1})
+		repos = append(repos, &GitInfo{Root: r.top, Common: r.common, Branch: r.branch, Worktree: r.common != filepath.Join(r.top, ".git"), Files: 1})
 	}
 	return repos
 }
@@ -187,7 +203,7 @@ func repoState(dir string, since time.Time) (*GitInfo, error) {
 		return nil, fmt.Errorf("no git repository at %s", shortPath(dir))
 	}
 	if !since.IsZero() {
-		c.readSess(g.Root, since).apply(g)
+		c.readSess(g.Root, since, forkRef(g)).apply(g)
 	}
 	return g, nil
 }
@@ -240,7 +256,7 @@ func (c *gitCache) info(path string, since, now time.Time, quiet bool) *GitInfo 
 	}
 	g := *e.info
 	if !since.IsZero() {
-		c.sessFor(g.Root, since, now, max(gitSlowTTL, ttl)).apply(&g)
+		c.sessFor(g.Root, since, forkRef(&g), now, max(gitSlowTTL, ttl)).apply(&g)
 	}
 	if cfg.Git.PR && c.gh && !e.detached && !slices.Contains(defaultBranches, g.Branch) {
 		g.PR = c.prFor(g.Root, g.Branch, now)
@@ -249,7 +265,7 @@ func (c *gitCache) info(path string, since, now time.Time, quiet bool) *GitInfo 
 }
 
 // sessFor is info's session half; c.mu is held.
-func (c *gitCache) sessFor(root string, since, now time.Time, ttl time.Duration) sessStats {
+func (c *gitCache) sessFor(root string, since time.Time, fork string, now time.Time, ttl time.Duration) sessStats {
 	key := root + "\x00" + strconv.FormatInt(since.Unix(), 10)
 	e := c.sess[key]
 	if e == nil {
@@ -259,7 +275,7 @@ func (c *gitCache) sessFor(root string, since, now time.Time, ttl time.Duration)
 	e.used = now
 	if !e.busy && (!e.fetched || now.Sub(e.at) >= ttl) {
 		e.busy = true
-		c.wg.Go(func() { c.refreshSess(e, root, since, now) })
+		c.wg.Go(func() { c.refreshSess(e, root, since, fork, now) })
 	}
 	return e.stats
 }
@@ -393,20 +409,39 @@ func parseStatus(out string, g *GitInfo) (detached bool) {
 	return detached
 }
 
-func (c *gitCache) refreshSess(e *sessEntry, root string, since, now time.Time) {
-	st := c.readSess(root, since)
+// forkRef is the default branch a feature branch left from, "" on the default branch
+// itself, where the session's own pushed commits are part of it.
+func forkRef(g *GitInfo) string {
+	if _, name, ok := strings.Cut(g.Base, "/"); !ok || name == g.Branch {
+		return ""
+	}
+	return g.Base
+}
+
+func (c *gitCache) refreshSess(e *sessEntry, root string, since time.Time, fork string, now time.Time) {
+	st := c.readSess(root, since, fork)
 	c.mu.Lock()
 	e.stats = st
 	e.at, e.fetched, e.busy = now, true, false
 	c.mu.Unlock()
 }
 
-// readSess compares HEAD and the work tree with the last commit before the session started.
-func (c *gitCache) readSess(root string, since time.Time) sessStats {
+// readSess compares HEAD and the work tree with the last commit before the session started,
+// or with where the branch leaves fork when it was rebased onto or merged fork since.
+func (c *gitCache) readSess(root string, since time.Time, fork string) sessStats {
 	var st sessStats
 	out, err := c.exec(root, "git", "rev-list", "-1", "--before="+since.UTC().Format(time.RFC3339), "HEAD")
 	if st.base = strings.TrimSpace(string(out)); err != nil || st.base == "" {
 		return sessStats{}
+	}
+	if fork != "" {
+		out, err := c.exec(root, "git", "merge-base", "HEAD", fork)
+		mb := strings.TrimSpace(string(out))
+		if err == nil && mb != "" && mb != st.base {
+			if _, err := c.exec(root, "git", "merge-base", "--is-ancestor", st.base, mb); err == nil {
+				st.base = mb
+			}
+		}
 	}
 	if out, err := c.exec(root, "git", "rev-list", "--count", st.base+"..HEAD"); err == nil {
 		st.commits, _ = strconv.Atoi(strings.TrimSpace(string(out)))
