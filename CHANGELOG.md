@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - Session details for every agent: model, context fill with a warning near the limit, tokens by kind and cache hit rate, compactions, Codex rate limits, duration, prompts, cost per hour, time spent waiting for you, edited files.
 - Git: ahead/behind upstream, how far the branch trails the default branch, commits and line counts since the session started, failing PR check names and review comments.
