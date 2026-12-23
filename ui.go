@@ -113,6 +113,34 @@ type model struct {
 	be         backend
 }
 
+// backend is where the dashboard reads state and acts: tmux plus the daemon, or the demo.
+type backend interface {
+	state() (State, error)
+	screen(id string, back int, escapes bool) []string
+	input(a Adapter, id string) (text string, suggestion bool)
+	send(a Adapter, id, text string) error
+	approve(id string, keys []string) error
+	ack(p *Pane) error
+	canJump() bool
+	adapter(name string) Adapter
+}
+
+type liveBackend struct{}
+
+func (liveBackend) state() (State, error) { return loadState() }
+
+func (liveBackend) screen(id string, back int, escapes bool) []string {
+	text, _ := capture(id, escapes, -back)
+	return strings.Split(strings.TrimRight(text, "\n "), "\n")
+}
+
+func (liveBackend) input(a Adapter, id string) (string, bool) { return inputLine(a, id) }
+func (liveBackend) send(a Adapter, id, text string) error     { return sendPrompt(a, id, text) }
+func (liveBackend) approve(id string, keys []string) error    { return approve(id, keys) }
+func (liveBackend) ack(p *Pane) error                         { return toggleAck(p) }
+func (liveBackend) canJump() bool                             { return true }
+func (liveBackend) adapter(name string) Adapter               { return adapterByName(name) }
+
 func runUI() error {
 	ensureDaemon()
 	return runModel(liveBackend{})
