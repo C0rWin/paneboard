@@ -133,6 +133,7 @@ type msgLine struct {
 		IsError     bool            `json:"isError"`
 		Attribution string          `json:"attribution"`
 		Details     json.RawMessage `json:"details"`
+		Usage       msgUsage        `json:"usage"`
 	} `json:"message"`
 }
 
