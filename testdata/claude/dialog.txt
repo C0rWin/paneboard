@@ -1,0 +1,20 @@
+❯ add a notes file and list the folder
+
+  Creating notes.txt, then listing the folder
+  ⎿  $ touch notes.txt && ls -la
+
+────────────────────────────────────────────────────────────
+ Bash command
+ Create notes.txt and list the folder
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ touch notes.txt && ls -la
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and always allow access to demo/ from this project
+   3. No
+
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel
+

@@ -1,0 +1,12 @@
+❯ add a notes file and list the folder
+
+⏺ Listing the folder now.
+  ⎿  1. notes.txt
+
+✶ Percolating… (3s · esc to interrupt)
+
+────────────────────────────────────────────────────────────
+❯ 1. also check the README
+────────────────────────────────────────────────────────────
+  Opus 5.6 │ demo
+  ⏸ manual mode on

@@ -1,0 +1,7 @@
+{"timestamp":"2026-12-22T18:00:00.000Z","type":"session_meta","payload":{"id":"0199aaaa-0000-7000-8000-000000000002","timestamp":"2026-12-22T18:00:00.000Z","cwd":"/home/dev/widget","originator":"codex_cli_rs","cli_version":"0.101.0","source":"cli"}}
+{"timestamp":"2026-12-22T18:00:01.000Z","type":"event_msg","payload":{"type":"task_started","model_context_window":200000}}
+{"timestamp":"2026-12-22T18:00:01.100Z","type":"event_msg","payload":{"type":"user_message","message":"List the repo files","kind":"plain"}}
+{"timestamp":"2026-12-22T18:00:02.000Z","type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"bash\",\"-lc\",\"ls -la\"],\"workdir\":\"/home/dev/widget\"}","call_id":"call_s1"}}
+{"timestamp":"2026-12-22T18:00:03.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_s1","output":"{\"output\":\"ls: cannot open\\n\",\"metadata\":{\"exit_code\":2,\"duration_seconds\":0.1}}"}}
+{"timestamp":"2026-12-22T18:00:04.000Z","type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"bash\",\"-lc\",\"ls\"]}","call_id":"call_s2"}}
+{"timestamp":"2026-12-22T18:00:05.000Z","type":"event_msg","payload":{"type":"turn_aborted","reason":"interrupted"}}

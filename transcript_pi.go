@@ -26,6 +26,8 @@ type piTailer struct {
 	partial []byte
 	pending map[string]pendingCall
 	s       Session
+	// msgCost sums assistant message usage: pi has no model_usage lines, omp counts those.
+	msgCost bool
 }
 
 func newPiTailer(path string) *piTailer {
@@ -43,7 +45,9 @@ func (t *piTailer) update() error {
 		return err
 	}
 	if st.Size() < t.off {
+		msgCost := t.msgCost
 		*t = *newPiTailer(t.s.File)
+		t.msgCost = msgCost
 	}
 	if st.Size() == t.off {
 		return nil
@@ -83,10 +87,11 @@ func (t *piTailer) consume(r *bufio.Reader, window int64) {
 }
 
 var (
-	pfxUsage   = []byte(`{"type":"model_usage"`)
-	pfxMessage = []byte(`{"type":"message"`)
-	keyTodo    = []byte(`"toolName":"todo"`)
-	keyTS      = []byte(`"timestamp":"`)
+	pfxUsage     = []byte(`{"type":"model_usage"`)
+	pfxMessage   = []byte(`{"type":"message"`)
+	keyTodo      = []byte(`"toolName":"todo"`)
+	keyAssistant = []byte(`"role":"assistant"`)
+	keyTS        = []byte(`"timestamp":"`)
 )
 
 func lineTime(line []byte) time.Time {
@@ -101,6 +106,12 @@ func lineTime(line []byte) time.Time {
 	}
 	ts, _ := time.Parse(time.RFC3339Nano, string(rest[:j]))
 	return ts
+}
+
+type msgUsage struct {
+	Cost struct {
+		Total float64 `json:"total"`
+	} `json:"cost"`
 }
 
 type part struct {
@@ -133,17 +144,23 @@ func (t *piTailer) handle(line []byte, inWindow bool) {
 	switch {
 	case bytes.HasPrefix(line, pfxUsage):
 		var u struct {
-			Usage struct {
-				Cost struct {
-					Total float64 `json:"total"`
-				} `json:"cost"`
-			} `json:"usage"`
+			Usage msgUsage `json:"usage"`
 		}
 		if json.Unmarshal(line, &u) == nil {
 			t.s.Cost += u.Usage.Cost.Total
 		}
 	case bytes.HasPrefix(line, pfxMessage):
 		if !inWindow && !bytes.Contains(line, keyTodo) {
+			if t.msgCost && bytes.Contains(line, keyAssistant) {
+				var u struct {
+					Message struct {
+						Usage msgUsage `json:"usage"`
+					} `json:"message"`
+				}
+				if json.Unmarshal(line, &u) == nil {
+					t.s.Cost += u.Message.Usage.Cost.Total
+				}
+			}
 			return
 		}
 		var m msgLine
@@ -166,6 +183,9 @@ func (t *piTailer) message(m *msgLine, ts time.Time) {
 			t.s.TurnEnded, t.s.ErrStreak = false, 0
 		}
 	case "assistant":
+		if t.msgCost {
+			t.s.Cost += msg.Usage.Cost.Total
+		}
 		var parts []part
 		_ = json.Unmarshal(msg.Content, &parts)
 		for _, p := range parts {
@@ -176,7 +196,10 @@ func (t *piTailer) message(m *msgLine, ts time.Time) {
 				}
 			case "toolCall":
 				t.pending[p.ID] = pendingCall{p.Name, ts}
-				t.s.Action, t.s.ActionAt = p.Name+" · "+callIntent(p), ts
+				t.s.Action, t.s.ActionAt = p.Name, ts
+				if desc := callIntent(p); desc != "" {
+					t.s.Action += " · " + desc
+				}
 			}
 		}
 		t.s.TurnEnded = msg.StopReason != "toolUse"
@@ -209,15 +232,26 @@ func (t *piTailer) message(m *msgLine, ts time.Time) {
 	}
 }
 
+// callIntent describes a tool call: omp's intent, else the call's main argument, which is
+// all pi records.
 func callIntent(p part) string {
 	if p.Intent != "" {
 		return p.Intent
 	}
 	var a struct {
-		I string `json:"i"`
+		I       string `json:"i"`
+		Command string `json:"command"`
+		Path    string `json:"path"`
+		Pattern string `json:"pattern"`
 	}
 	_ = json.Unmarshal(p.Arguments, &a)
-	return a.I
+	for _, s := range []string{a.I, a.Command, a.Pattern, a.Path} {
+		if s = strings.TrimSpace(s); s != "" {
+			first, _, _ := strings.Cut(s, "\n")
+			return clip(first, 120)
+		}
+	}
+	return ""
 }
 
 func contentText(raw json.RawMessage) string {

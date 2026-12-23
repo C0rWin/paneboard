@@ -1,0 +1,15 @@
+⏺ I need one decision before going on.
+
+────────────────────────────────────────────────────────────
+ ☐ Storage
+
+ Which backend should the cache use?
+
+ ❯ 1. Redis
+      Shared across instances
+   2. In-memory
+      Fastest, per process
+   3. Type something.
+
+ Enter to select · ↑/↓ to navigate · Esc to cancel
+

@@ -1,0 +1,269 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestClaudeMatches(t *testing.T) {
+	for args, want := range map[string]bool{
+		"claude": true,
+		"/Users/dev/.local/bin/claude --resume abc":                                                              true,
+		"/Users/dev/.local/share/claude/versions/bundles/2.1.355@x/claude.app/Contents/MacOS/claude --continue":  true,
+		"node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js":                                      true,
+		"/Applications/Claude.app/Contents/MacOS/Claude":                                                         false,
+		"/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper --type=gpu": false,
+		"/Users/dev/Library/Application Support/Claude/claude-code/2.1.355/claude --args-from-env":               false,
+		"/opt/claude/Claude.app/Contents/MacOS/claude":                                                           false,
+		"claude-squad":         false,
+		"node /srv/app/cli.js": false,
+		"omp --resume x.jsonl": false,
+	} {
+		if got := (claudeAdapter{}).Matches(args); got != want {
+			t.Errorf("Matches(%q) = %v, want %v", args, got, want)
+		}
+	}
+}
+
+func TestClaudeParseTitle(t *testing.T) {
+	type res struct {
+		state TitleState
+		task  string
+		ok    bool
+	}
+	for title, want := range map[string]res{
+		"✳ Claude Code":             {StateUnknown, "", true},
+		"✳ Fix flaky fetcher tests": {StateUnknown, "Fix flaky fetcher tests", true},
+		"π > idle":                  {StateUnknown, "", false},
+		"user@host:~":               {StateUnknown, "", false},
+	} {
+		if s, task, ok := (claudeAdapter{}).ParseTitle(title); (res{s, task, ok}) != want {
+			t.Errorf("%q: got %v %q %v, want %+v", title, s, task, ok, want)
+		}
+	}
+}
+
+func TestClaudeTranscript(t *testing.T) {
+	started := time.Date(2026, 12, 23, 9, 0, 0, 0, time.Local)
+	procStart := started.UTC().Format("Mon Jan _2 15:04:05 2006")
+	const id = "0b6f2c1e-1111-4a2b-9c3d-000000000001"
+	type file struct {
+		path string
+		age  time.Duration // modified this long after started; negative means before
+	}
+	cases := []struct {
+		name    string
+		cwd     string
+		reg     string // ~/.claude/sessions/4242.json, "" for none
+		files   []file
+		want    string
+		startAt time.Time
+	}{
+		{"registered session", "/work/demo",
+			`{"pid":4242,"sessionId":"` + id + `","cwd":"/work/demo","procStart":"` + procStart + `"}`,
+			[]file{{"projects/-work-demo/" + id + ".jsonl", time.Second}, {"projects/-work-demo/other.jsonl", time.Minute}},
+			"projects/-work-demo/" + id + ".jsonl", started},
+		{"registered under the session's own cwd", "/work/demo/sub",
+			`{"pid":4242,"sessionId":"` + id + `","cwd":"/work/demo","procStart":"` + procStart + `"}`,
+			[]file{{"projects/-work-demo/" + id + ".jsonl", time.Second}},
+			"projects/-work-demo/" + id + ".jsonl", started},
+		{"registered, folder unknown", "/elsewhere",
+			`{"pid":4242,"sessionId":"` + id + `","procStart":"` + procStart + `"}`,
+			[]file{{"projects/-moved-dir/" + id + ".jsonl", time.Second}},
+			"projects/-moved-dir/" + id + ".jsonl", started},
+		{"registered, nothing written yet", "/work/demo",
+			`{"pid":4242,"sessionId":"` + id + `","cwd":"/work/demo","procStart":"` + procStart + `"}`,
+			[]file{{"projects/-work-demo/other.jsonl", time.Minute}},
+			"", started},
+		{"startedAt when procStart is missing", "/work/demo",
+			`{"pid":4242,"sessionId":"` + id + `","cwd":"/work/demo","startedAt":` + strconv.FormatInt(started.Add(3*time.Second).UnixMilli(), 10) + `}`,
+			[]file{{"projects/-work-demo/" + id + ".jsonl", time.Second}, {"projects/-work-demo/other.jsonl", time.Minute}},
+			"projects/-work-demo/" + id + ".jsonl", started},
+		{"other process's registration falls back to newest", "/work/my_app.v2",
+			`{"pid":4242,"sessionId":"` + id + `","cwd":"/work/my_app.v2","procStart":"Mon Dec 21 08:00:00 2026"}`,
+			[]file{{"projects/-work-my-app-v2/new.jsonl", 2 * time.Second}, {"projects/-work-my-app-v2/old.jsonl", -time.Hour}},
+			"projects/-work-my-app-v2/new.jsonl", started},
+		{"no registration, transcript older than process", "/work/demo", "",
+			[]file{{"projects/-work-demo/old.jsonl", -time.Minute}},
+			"", started},
+		{"long folder name is cut and hashed", "/" + strings.Repeat("a", 220), "",
+			[]file{{"projects/-" + strings.Repeat("a", 199) + "-1x2y3z/s.jsonl", time.Second}},
+			"projects/-" + strings.Repeat("a", 199) + "-1x2y3z/s.jsonl", started},
+		{"unknown start time", "/work/demo",
+			`{"pid":4242,"sessionId":"` + id + `","cwd":"/work/demo","procStart":"` + procStart + `"}`,
+			nil, "", time.Time{}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			root := filepath.Join(home, ".claude")
+			if c.reg != "" {
+				claudeWriteFile(t, filepath.Join(root, "sessions", "4242.json"), c.reg)
+				claudeWriteFile(t, filepath.Join(root, "sessions", "4242.abc.key"), "x")
+			}
+			for _, f := range c.files {
+				p := filepath.Join(root, f.path)
+				claudeWriteFile(t, p, "{}\n")
+				mt := started.Add(f.age)
+				if err := os.Chtimes(p, mt, mt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := ""
+			if c.want != "" {
+				want = filepath.Join(root, c.want)
+			}
+			if got := (claudeAdapter{}).Transcript(nil, c.cwd, c.startAt); got != want {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func claudeWriteFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClaudeTailer(t *testing.T) {
+	at := func(s string) time.Time {
+		ts, err := time.Parse(time.RFC3339Nano, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ts
+	}
+	cases := []struct {
+		fixture string
+		want    Session
+	}{
+		{"working.jsonl", Session{
+			Goal: "add a retry to the weather fetcher", GoalAt: at("2026-12-23T09:00:00Z"),
+			LastText: "I'll track this with a short plan.", LastTextAt: at("2026-12-23T09:00:02.1Z"),
+			Action: "Read · /work/demo/fetch/client.go", ActionAt: at("2026-12-23T09:00:14Z"),
+			Pending: []string{"Read"}, PendingAt: at("2026-12-23T09:00:14Z"), ErrStreak: 2,
+			Phases: []Phase{{Name: "Todos", Tasks: []Task{
+				{"Read the fetcher", "completed"}, {"Add retry loop", "in_progress"}, {"Run tests", "pending"}}}},
+			Cost: 2, LastEvent: at("2026-12-23T09:00:14Z"),
+		}},
+		{"ended.jsonl", Session{
+			Goal: "rename the config flag", GoalAt: at("2026-12-23T10:00:00Z"),
+			LastText: "Renamed `--cfg` to `--config`.\n\n**DONE:** flag renamed", LastTextAt: at("2026-12-23T10:00:06Z"),
+			TurnEnded: true, Action: "Edit · /work/demo/config.go", ActionAt: at("2026-12-23T10:00:03Z"),
+			LastEvent: at("2026-12-23T10:00:06.5Z"),
+		}},
+		{"interrupted.jsonl", Session{
+			Goal: "delete the build cache", GoalAt: at("2026-12-23T11:00:00Z"),
+			TurnEnded: true, Action: "Bash · Remove the build cache", ActionAt: at("2026-12-23T11:00:02Z"),
+			ErrStreak: 1, LastEvent: at("2026-12-23T11:00:20Z"),
+		}},
+		{"commands.jsonl", Session{
+			Goal: "/review:pr 42 --strict", GoalAt: at("2026-12-23T12:00:03Z"),
+			LastEvent: at("2026-12-23T12:00:05Z"),
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.fixture, func(t *testing.T) {
+			path := filepath.Join("testdata", "claude", c.fixture)
+			tl := newClaudeTailer(path)
+			if err := tl.update(); err != nil {
+				t.Fatal(err)
+			}
+			got := *tl.snapshot()
+			c.want.File = path
+			if !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("got  %+v\nwant %+v", got, c.want)
+			}
+		})
+	}
+}
+
+// Lines arrive in pieces while Claude Code writes; a rewritten file restarts parsing.
+func TestClaudeTailerIncremental(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "claude", "ended.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	tl := newClaudeTailer(path)
+	step := func(content []byte) *Session {
+		t.Helper()
+		if err := os.WriteFile(path, content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := tl.update(); err != nil {
+			t.Fatal(err)
+		}
+		return tl.snapshot()
+	}
+	lines := strings.SplitAfter(string(data), "\n")
+	upToCall := len(lines[0]) + len(lines[1])
+	if s := step(data[:upToCall-30]); len(s.Pending) != 0 || s.Goal != "rename the config flag" {
+		t.Fatalf("half a call line: pending=%v goal=%q", s.Pending, s.Goal)
+	}
+	if s := step(data[:upToCall]); len(s.Pending) != 1 || s.Pending[0] != "Edit" || s.TurnEnded {
+		t.Fatalf("call line complete: pending=%v ended=%v", s.Pending, s.TurnEnded)
+	}
+	if s := step(data); len(s.Pending) != 0 || !s.TurnEnded {
+		t.Fatalf("whole file: pending=%v ended=%v", s.Pending, s.TurnEnded)
+	}
+	if s := step([]byte(lines[0])); s.Action != "" || s.TurnEnded || s.Goal != "rename the config flag" {
+		t.Fatalf("after rewrite: %+v", s)
+	}
+}
+
+func TestClaudeScreen(t *testing.T) {
+	for fixture, want := range map[string]TitleState{
+		"dialog.txt":   StateAttention,
+		"question.txt": StateAttention,
+		"working.txt":  StateUnknown,
+	} {
+		b, err := os.ReadFile(filepath.Join("testdata", "claude", fixture))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := (claudeAdapter{}).Screen(string(b)); got != want {
+			t.Errorf("%s: got %q, want %q", fixture, got, want)
+		}
+	}
+}
+
+func TestClaudeInput(t *testing.T) {
+	rule := "\x1b[38;5;244m" + strings.Repeat("─", 40)
+	status := "\x1b[39m  \x1b[36mOpus 5.6 \x1b[38;5;248m│ \x1b[2mdemo\x1b[0m"
+	box := func(rows ...string) string {
+		return strings.Join(append(append([]string{"\x1b[48;5;236m❯ \x1b[38;5;231mold prompt\x1b[39m", "", rule}, rows...), rule, status), "\n")
+	}
+	cases := []struct {
+		name       string
+		screen     string
+		text       string
+		suggestion bool
+	}{
+		{"typed draft", box("\x1b[39m❯\u00a0fix the login test   "), "fix the login test", false},
+		{"multi-line draft", box("\x1b[39m❯\u00a0first line", "  second line   "), "first line\nsecond line", false},
+		{"suggestion", box("\x1b[39m❯\u00a0\x1b[2mrun the tests again\x1b[0m   "), "run the tests again", true},
+		{"placeholder", box("\x1b[39m❯\u00a0\x1b[2mTry \"refactor <file> to…\"\x1b[0m"), "", false},
+		{"empty", box("\x1b[39m❯\u00a0      "), "", false},
+		{"dialog instead of box", " Do you want to proceed?\n \x1b[38;5;153m❯ \x1b[38;5;248m1. \x1b[38;5;153mYes", "", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			text, sugg := (claudeAdapter{}).Input(c.screen)
+			if text != c.text || sugg != c.suggestion {
+				t.Fatalf("got %q %v, want %q %v", text, sugg, c.text, c.suggestion)
+			}
+		})
+	}
+}
