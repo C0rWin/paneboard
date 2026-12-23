@@ -97,9 +97,12 @@ func (m *model) View() string {
 	lw := listWidth(m.w)
 	rw := max(m.w-lw-3, 0)
 	var left, right []string
-	if m.mode == modeResults {
+	switch {
+	case m.help:
+		left, right = m.listLines(lw, bodyH), helpLines(rw)
+	case m.mode == modeResults:
 		left, right = m.resultLines(lw, bodyH), m.contextLines(rw, bodyH)
-	} else {
+	default:
 		left, right = m.listLines(lw, bodyH), m.detailLines(rw, bodyH)
 	}
 	var b strings.Builder
@@ -199,7 +202,7 @@ func (m *model) footer() string {
 	if !m.agentsOnly {
 		scope = "agents only"
 	}
-	return keys("↑↓", "select", "enter", "open", "r", "reply", "n", "next waiting", "/", "filter", "f", "search", "a", "mark seen", "tab", scope, "q", "quit")
+	return keys("↑↓", "select", "enter", "open", "r", "reply", "n", "next waiting", "/", "filter", "f", "search", "a", "mark seen", "tab", scope, "?", "help", "q", "quit")
 }
 
 // ── list ────────────────────────────────────────────────────────────────────
@@ -483,10 +486,12 @@ func (m *model) detailLines(w, h int) []string {
 	}
 	add("")
 	lines := m.preview.lines
-	if len(lines) > room {
-		lines = lines[len(lines)-room:]
-	}
+	end := max(len(lines)-m.scroll, min(room, len(lines)))
+	lines = lines[max(end-room, 0):end]
 	boxTitle := "screen " + p.Target
+	if m.scroll > 0 {
+		boxTitle += fmt.Sprintf("  ↑ %d lines back", m.scroll)
+	}
 	if m.mode == modeReply {
 		boxTitle = map[replyKind]string{replyApproval: "approval in " + p.Target, replyForm: "question in " + p.Target}[m.reply.kind]
 	}
@@ -503,6 +508,30 @@ func (m *model) composer(w int) []string {
 		out = append(out, dimStyle.Render("omp suggests: ")+ansi.Truncate(m.reply.suggestion, w-20, "…")+dimStyle.Render("  (tab)"))
 	}
 	return append(out, box("reply → "+m.reply.target, strings.Split(m.ta.View(), "\n"), w)...)
+}
+
+var helpRows = [][2]string{
+	{"↑↓ j k, wheel", "move selection"},
+	{"enter, click", "open the pane (click the selected row)"},
+	{"r", "reply: write to the agent, approve, or open its question"},
+	{"n", "jump to the next session waiting on you"},
+	{"a", "mark seen: quiet a waiting session until it changes"},
+	{"/", "filter by anything: task, request, reply, path, status"},
+	{"f", "search the scrollback of every pane"},
+	{"ctrl+u ctrl+d", "scroll the screen preview (or wheel over it)"},
+	{"tab", "show or hide plain shell panes"},
+	{"q esc", "quit"},
+	{"", ""},
+	{"in reply", "enter send · alt+enter new line · tab insert suggestion"},
+	{"", "ctrl+o open pane · esc cancel"},
+}
+
+func helpLines(w int) []string {
+	lines := []string{sectionStyle.Render("KEYS"), ""}
+	for _, r := range helpRows {
+		lines = append(lines, "  "+keyStyle.Render(padCells(r[0], 15))+"  "+ansi.Truncate(r[1], w-21, "…"))
+	}
+	return append(lines, "", dimStyle.Render("  any key closes this help"))
 }
 
 func box(title string, lines []string, w int) []string {

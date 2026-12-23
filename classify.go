@@ -8,13 +8,6 @@ import (
 	"time"
 )
 
-var (
-	quietLimit = 10 * time.Minute // working, no tool running, nothing logged
-	toolLimit  = 30 * time.Minute // a tool call without a result
-	waitLimit  = 45 * time.Minute // waiting on subagents or background jobs
-	idleLimit  = time.Hour
-)
-
 // Only markdown may precede the status word, as in workmux-status.ts.
 var markRe = regexp.MustCompile("(?m)^[\\s*_>#`~-]*(NEED YOU|BLOCKED|DONE|WAITING)\\s*:\\**\\s*(.*)$")
 
@@ -47,7 +40,7 @@ func classify(p *Pane, now time.Time) (Status, string) {
 		switch {
 		case quiet < 15*time.Second:
 			return StWorking, "printing output"
-		case quiet > idleLimit:
+		case quiet > cfg.Stuck.Idle.Duration:
 			return StIdle, "quiet " + ago(quiet)
 		}
 		return StTurn, "quiet " + ago(quiet)
@@ -68,16 +61,16 @@ func classify(p *Pane, now time.Time) (Status, string) {
 			return StStuck, fmt.Sprintf("%d errors in a row · %s", s.ErrStreak, s.Action)
 		}
 		if len(s.Pending) > 0 {
-			limit := toolLimit
+			limit := cfg.Stuck.Tool.Duration
 			if slices.Contains(s.Pending, "wait") || slices.Contains(s.Pending, "task") {
-				limit = waitLimit
+				limit = cfg.Stuck.Wait.Duration
 			}
 			if quiet > limit {
 				return StStuck, "no events for " + ago(quiet) + " · " + s.Action
 			}
 			return StWorking, s.Action
 		}
-		if quiet > quietLimit {
+		if quiet > cfg.Stuck.Quiet.Duration {
 			return StStuck, "model silent for " + ago(quiet)
 		}
 		return StWorking, "thinking"
@@ -110,12 +103,12 @@ func classify(p *Pane, now time.Time) (Status, string) {
 	case "DONE":
 		return StDone, rest
 	case "WAITING":
-		if quiet > waitLimit {
+		if quiet > cfg.Stuck.Wait.Duration {
 			return StStuck, "WAITING, no events for " + ago(quiet)
 		}
 		return StWorking, "waiting on background jobs · " + rest
 	}
-	if quiet > idleLimit {
+	if quiet > cfg.Stuck.Idle.Duration {
 		return StIdle, "quiet " + ago(quiet)
 	}
 	return StTurn, "your turn"

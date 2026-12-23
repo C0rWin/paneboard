@@ -1,0 +1,136 @@
+# paneboard
+
+An inbox for the coding agents running in your tmux.
+
+You have eight agents in eight panes. One has been stuck on a test run for half an hour, two are waiting for an answer, and one finished an hour ago. paneboard shows all of that in one popup, tells you how far each agent has got, and lets you reply without visiting the pane.
+
+![paneboard demo](docs/demo.gif)
+
+It needs no setup inside the agents: no hooks, no plugins, no wrapper you have to launch them through. paneboard finds the agent process under each pane and reads the transcript the agent already writes to disk. That also means it picks up sessions that were running before you installed it.
+
+## What you get
+
+- **Status per session**: stuck, needs you, blocked, your turn, working, done, idle. "Stuck" has real rules: a tool call with no result for too long, a model that has gone silent, or three tool errors in a row.
+- **Where each agent is**: your last request, the agent's plan with the current step, the tool it is running right now, its last reply, background jobs and session cost.
+- **Reply from the dashboard**: `r` opens a composer next to the agent's message. A draft you had already typed in the pane gets replaced rather than appended to, multi-line text arrives intact, and after sending you move to the next session that waits on you. Pending tool approvals can be accepted with `y`.
+- **Search every pane**: `f` greps the scrollback of all panes and jumps to the match in copy mode.
+- **A live preview** of the selected pane, scrollable into history.
+- **A status-line counter** (`⚠1 ❓3 ⠋5`) and desktop notifications when an agent gets stuck.
+
+## Supported agents
+
+| Agent | Status | Plan / progress | Reply | Approve |
+|---|---|---|---|---|
+| [omp](https://omp.sh) | title + transcript | `todo` tool | ✓ | ✓ |
+| [pi](https://github.com/badlogic/pi-mono) | transcript | — | ✓ | — |
+| [Claude Code](https://code.claude.com) | transcript + screen | TodoWrite | ✓ | ✓ |
+| [Codex CLI](https://github.com/openai/codex) | transcript + screen | `update_plan` | ✓ | ✓ |
+
+Any other program in a pane still shows up with a live preview and is covered by search. Adding an agent means one file implementing the `Adapter` interface in [agent.go](agent.go); see [agent_omp.go](agent_omp.go) for a complete example.
+
+## Install
+
+```sh
+brew install c0rwin/tap/paneboard
+```
+
+or with Go 1.26+:
+
+```sh
+go install github.com/c0rwin/paneboard@latest
+```
+
+or grab a binary from [Releases](https://github.com/c0rwin/paneboard/releases) (macOS and Linux, amd64 and arm64).
+
+Then add the key binding and the status counter to tmux:
+
+```sh
+paneboard install-tmux >> ~/.tmux.conf
+tmux source-file ~/.tmux.conf
+```
+
+That binds `Alt+a` to open the dashboard in a popup (tmux 3.2+). With [TPM](https://github.com/tmux-plugins/tpm) you can use `set -g @plugin 'c0rwin/paneboard'` instead; set `@paneboard-key` to pick another key.
+
+Check that everything is wired up:
+
+```sh
+paneboard doctor
+```
+
+Want to look around first? `paneboard demo` runs the dashboard on made-up sessions, no tmux needed.
+
+## Keys
+
+| Key | Action |
+|---|---|
+| `↑↓` `j` `k`, wheel | move the selection |
+| `enter`, click | open the pane |
+| `r` | reply to the agent, approve its tool call, or open its question |
+| `n` | jump to the next session waiting on you |
+| `a` | mark seen: mute a waiting session until it changes |
+| `/` | filter by task, request, reply, path or status |
+| `f` | search the scrollback of every pane |
+| `ctrl+u` `ctrl+d` | scroll the pane preview |
+| `tab` | show or hide plain shell panes |
+| `?` | help |
+
+In the reply box, `enter` sends, `alt+enter` adds a line, and `ctrl+o` opens the pane instead.
+
+## Configuration
+
+Optional, in `~/.config/paneboard/config.toml`:
+
+```toml
+[stuck]
+quiet = "10m"   # working, but nothing logged and no tool running
+tool  = "30m"   # a tool call without a result
+wait  = "45m"   # waiting on subagents or background jobs
+idle  = "1h"    # waiting on you this long counts as idle
+
+[notify]
+on = ["stuck"]  # also: "needs-you", "your-turn", "done"
+
+[agents]
+disabled = []   # e.g. ["codex"]
+```
+
+On macOS, install `terminal-notifier` and clicking a notification jumps to the pane. On Linux notifications go through `notify-send`.
+
+## How it works
+
+```mermaid
+flowchart LR
+  tmux[tmux panes] --> d[paneboard daemon<br/>every 2s]
+  ps[process tree + lsof] --> d
+  tr[agent transcripts<br/>~/.claude, ~/.codex, ~/.pi, ~/.omp] --> d
+  d --> s[(~/.cache/paneboard/state.json)]
+  s --> ui[paneboard ui]
+  s --> st[paneboard status]
+```
+
+The daemon starts on its own the first time `paneboard ui` or `paneboard status` runs, and it keeps itself to one instance. Transcripts are read incrementally, so a 30 MB session costs nothing after the first pass. Approval dialogs only reach a transcript after you answer them, so for those the daemon also looks at the pane's visible text.
+
+Everything stays on your machine. paneboard reads transcripts and pane contents and makes no network calls.
+
+## Quick access from anywhere (kitty, optional)
+
+kitty's [quick access terminal](https://sw.kovidgoyal.net/kitty/kittens/quick-access-terminal/) can show the dashboard over any app with a global hotkey. Put this in `~/.config/kitty/quick-access-terminal.conf`:
+
+```
+kitty_override shell=paneboard ui
+edge center-sized
+lines 48
+columns 210
+hide_on_focus_loss yes
+```
+
+Run `kitten quick-access-terminal` once, then assign a shortcut to "Quick access to kitty" in System Settings → Keyboard → Keyboard Shortcuts → Services. Opening a pane from there switches your most recent tmux client to it and brings its kitty window to the front.
+
+## Troubleshooting
+
+- **No colors.** paneboard honors `NO_COLOR`. Agent shells often export `NO_COLOR=1`, and tmux may have inherited it if an agent started the server. Check with `tmux show-environment -g | grep NO_COLOR`.
+- **An agent is listed but has no details.** Run `paneboard doctor`: it counts detected panes and transcripts per agent. Transcripts are found through `lsof` and the agent's session directory, so the agent needs to have written at least one message.
+
+## License
+
+MIT

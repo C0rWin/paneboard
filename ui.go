@@ -106,12 +106,47 @@ type model struct {
 	jumpID     string
 	jumpQuery  string
 	lineOwner  []int // list line on screen → view index, from the last render
+	scroll     int   // preview lines scrolled back into history
+	help       bool
 	ta         textarea.Model
 	reply      replyCtx
+	be         backend
 }
+
+// backend is where the dashboard reads state and acts: tmux plus the daemon, or the demo.
+type backend interface {
+	state() (State, error)
+	screen(id string, back int, escapes bool) []string
+	input(a Adapter, id string) (text string, suggestion bool)
+	send(a Adapter, id, text string) error
+	approve(id string, keys []string) error
+	ack(p *Pane) error
+	canJump() bool
+	adapter(name string) Adapter
+}
+
+type liveBackend struct{}
+
+func (liveBackend) state() (State, error) { return loadState() }
+
+func (liveBackend) screen(id string, back int, escapes bool) []string {
+	text, _ := capture(id, escapes, -back)
+	return strings.Split(strings.TrimRight(text, "\n "), "\n")
+}
+
+func (liveBackend) input(a Adapter, id string) (string, bool) { return inputLine(a, id) }
+func (liveBackend) send(a Adapter, id, text string) error     { return sendPrompt(a, id, text) }
+func (liveBackend) approve(id string, keys []string) error    { return approve(id, keys) }
+func (liveBackend) ack(p *Pane) error                         { return toggleAck(p) }
+func (liveBackend) canJump() bool                             { return true }
+func (liveBackend) adapter(name string) Adapter               { return adapterByName(name) }
 
 func runUI() error {
 	ensureDaemon()
+	return runModel(liveBackend{})
+}
+
+func runModel(be backend) error {
 	// termenv treats any CI=… as "not a terminal" and drops all colors; tmux's global
 	// environment here carries CI=true from the agent that started the server.
 	lipgloss.SetColorProfile(termenv.NewOutput(os.Stdout, termenv.WithUnsafe()).EnvColorProfile())
@@ -124,7 +159,7 @@ func runUI() error {
 	ta.SetHeight(5)
 	ta.FocusedStyle.CursorLine = lipgloss.NewStyle()
 	ta.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("alt+enter", "ctrl+j"))
-	m := &model{in: in, ta: ta, agentsOnly: true}
+	m := &model{in: in, ta: ta, agentsOnly: true, be: be}
 	m.reload()
 	res, err := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion()).Run()
 	if err != nil {
@@ -140,12 +175,9 @@ func tick() tea.Cmd {
 	return tea.Tick(time.Second, func(time.Time) tea.Msg { return tickMsg{} })
 }
 
-func capturePreview(id string) tea.Cmd {
-	return func() tea.Msg {
-		text, _ := capture(id, true, 0)
-		lines := strings.Split(strings.TrimRight(text, "\n "), "\n")
-		return previewMsg{id, lines}
-	}
+// capturePreview grabs the visible screen plus back lines of scrollback.
+func capturePreview(be backend, id string, back int) tea.Cmd {
+	return func() tea.Msg { return previewMsg{id, be.screen(id, back, true)} }
 }
 
 func (m *model) Init() tea.Cmd {
@@ -153,7 +185,7 @@ func (m *model) Init() tea.Cmd {
 }
 
 func (m *model) reload() {
-	if st, err := loadState(); err == nil {
+	if st, err := m.be.state(); err == nil {
 		m.st = st
 	}
 	m.refreshView()
@@ -223,9 +255,18 @@ func (m *model) selected() *Pane {
 
 func (m *model) previewCmd() tea.Cmd {
 	if p := m.selected(); p != nil && m.mode != modeResults {
-		return capturePreview(p.ID)
+		if p.ID != m.preview.id {
+			m.scroll = 0
+		}
+		return capturePreview(m.be, p.ID, m.scroll)
 	}
 	return nil
+}
+
+// scrollPreview moves the screen preview into scrollback; d > 0 goes back in history.
+func (m *model) scrollPreview(d int) tea.Cmd {
+	m.scroll = max(m.scroll+d, 0)
+	return m.previewCmd()
 }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -253,6 +294,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		if msg.String() == "ctrl+c" {
 			return m, tea.Quit
+		}
+		if m.help {
+			m.help = false
+			return m, nil
 		}
 		switch m.mode {
 		case modeFilter, modeSearchInput:
@@ -300,8 +345,7 @@ func (m *model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.move(len(m.view))
 	case "enter":
 		if p := m.selected(); p != nil {
-			m.jumpID = p.ID
-			return m, tea.Quit
+			return m, m.open(p.ID, "")
 		}
 	case "/":
 		return m, m.startInput(modeFilter, m.filter)
@@ -313,7 +357,7 @@ func (m *model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.nextWaiting("")
 	case "a":
 		if p := m.selected(); p != nil {
-			if err := toggleAck(p); err != nil {
+			if err := m.be.ack(p); err != nil {
 				m.note = err.Error()
 			} else {
 				p.Acked = !p.Acked
@@ -322,6 +366,13 @@ func (m *model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "tab":
 		m.agentsOnly = !m.agentsOnly
 		m.refreshView()
+	case "?":
+		m.help = true
+		return m, nil
+	case "ctrl+u", "shift+up":
+		return m, m.scrollPreview(max(m.h/2, 1))
+	case "ctrl+d", "shift+down":
+		return m, m.scrollPreview(-max(m.h/2, 1))
 	default:
 		return m, nil
 	}
@@ -333,10 +384,17 @@ func (m *model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if m.mode != modeList || msg.Action != tea.MouseActionPress {
 		return m, nil
 	}
+	overPreview := msg.X >= listWidth(m.w)
 	switch msg.Button {
 	case tea.MouseButtonWheelUp:
+		if overPreview {
+			return m, m.scrollPreview(3)
+		}
 		m.move(-1)
 	case tea.MouseButtonWheelDown:
+		if overPreview {
+			return m, m.scrollPreview(-3)
+		}
 		m.move(1)
 	case tea.MouseButtonLeft:
 		y := msg.Y - 2 // header and the blank line under it
@@ -344,8 +402,7 @@ func (m *model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.lineOwner[y] == m.cur {
-			m.jumpID = m.selID
-			return m, tea.Quit
+			return m, m.open(m.selID, "")
 		}
 		m.cur = m.lineOwner[y]
 		m.syncSel()
@@ -363,7 +420,7 @@ func (m *model) startReply() tea.Cmd {
 		m.note = "not an agent session"
 		return nil
 	}
-	a := adapterByName(p.Agent)
+	a := m.be.adapter(p.Agent)
 	if a == nil {
 		m.note = "unknown agent " + p.Agent
 		return nil
@@ -378,7 +435,7 @@ func (m *model) startReply() tea.Cmd {
 		return m.previewCmd()
 	}
 	m.ta.Reset()
-	if text, suggestion := inputLine(a, p.ID); suggestion {
+	if text, suggestion := m.be.input(a, p.ID); suggestion {
 		m.reply.suggestion = text
 	} else if text != "" {
 		m.ta.SetValue(text)
@@ -395,10 +452,10 @@ func (m *model) updateReply(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.ta.Blur()
 		return m, m.previewCmd()
 	case k == "ctrl+o" || (k == "enter" && r.kind != replyText):
-		m.jumpID = r.id
-		return m, tea.Quit
+		m.mode = modeList
+		return m, m.open(r.id, "")
 	case r.kind == replyApproval && k == "y":
-		m.finishReply(approve(r.id, r.approveKeys), "approved in "+r.target)
+		m.finishReply(m.be.approve(r.id, r.approveKeys), "approved in "+r.target)
 		return m, m.previewCmd()
 	case r.kind != replyText:
 		return m, nil
@@ -407,7 +464,7 @@ func (m *model) updateReply(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if text == "" {
 			return m, nil
 		}
-		m.finishReply(sendPrompt(r.adapter, r.id, text), "sent to "+r.target)
+		m.finishReply(m.be.send(r.adapter, r.id, text), "sent to "+r.target)
 		return m, m.previewCmd()
 	case k == "tab" && r.suggestion != "" && m.ta.Value() == "":
 		m.ta.SetValue(r.suggestion)
@@ -449,6 +506,16 @@ func (m *model) nextWaiting(skip string) {
 	}
 }
 
+// open quits into the pane, or says what would happen when the backend cannot jump (demo).
+func (m *model) open(id, query string) tea.Cmd {
+	if !m.be.canJump() {
+		m.note = "demo: this would switch tmux to the pane"
+		return nil
+	}
+	m.jumpID, m.jumpQuery = id, query
+	return tea.Quit
+}
+
 func (m *model) move(d int) {
 	m.cur = min(max(m.cur+d, 0), max(len(m.view)-1, 0))
 	m.syncSel()
@@ -471,7 +538,7 @@ func (m *model) updateInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.in.Blur()
 		if mode == modeSearchInput && value != "" {
 			m.note = fmt.Sprintf("searching for %q…", value)
-			return m, searchPanes(value, m.st.Panes)
+			return m, searchPanes(m.be, value, m.st.Panes)
 		}
 		return m, m.previewCmd()
 	}
@@ -500,8 +567,7 @@ func (m *model) updateResults(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.hcur = min(m.hcur+(m.h-3), max(len(m.hits)-1, 0))
 	case "enter":
 		if m.hcur < len(m.hits) {
-			m.jumpID, m.jumpQuery = m.hits[m.hcur].pane.ID, strings.TrimSpace(m.hits[m.hcur].text)
-			return m, tea.Quit
+			return m, m.open(m.hits[m.hcur].pane.ID, strings.TrimSpace(m.hits[m.hcur].text))
 		}
 	case "f", "/":
 		return m, m.startInput(modeSearchInput, m.query)
@@ -510,7 +576,7 @@ func (m *model) updateResults(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 // searchPanes greps every pane's scrollback; newest matches first within each pane.
-func searchPanes(query string, panes []Pane) tea.Cmd {
+func searchPanes(be backend, query string, panes []Pane) tea.Cmd {
 	panes = append([]Pane(nil), panes...)
 	return func() tea.Msg {
 		q := strings.ToLower(query)
@@ -521,10 +587,7 @@ func searchPanes(query string, panes []Pane) tea.Cmd {
 			go func() {
 				sem <- struct{}{}
 				defer func() { <-sem; done <- struct{}{} }()
-				text, err := capture(panes[i].ID, false, -5000)
-				if err == nil {
-					texts[i] = strings.Split(strings.TrimRight(text, "\n"), "\n")
-				}
+				texts[i] = be.screen(panes[i].ID, 5000, false)
 			}()
 		}
 		for range panes {

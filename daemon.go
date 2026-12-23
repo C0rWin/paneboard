@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -57,6 +59,10 @@ func runDaemon() error {
 		}
 		return err
 	}
+	if err := loadConfig(); err != nil {
+		return err
+	}
+	adapters = slices.DeleteFunc(adapters, func(a Adapter) bool { return !cfg.agentEnabled(a.Name()) })
 	exe, _ := os.Executable()
 	exeTime := modTime(exe)
 	d := &daemon{tails: map[string]Tailer{}, files: map[int]string{}, marks: map[string]Status{}}
@@ -165,8 +171,10 @@ func (d *daemon) tick(now time.Time) error {
 		if at, ok := acks[p.ID]; ok && !lastChange(&p).After(time.UnixMilli(at)) {
 			p.Acked = true
 		}
-		if prev, seen := d.marks[p.ID]; d.started && p.Status == StStuck && (!seen || prev != StStuck) && !p.Active {
-			notify("Agent stuck: "+p.Target, firstNonEmpty(p.Task, p.Window)+" — "+p.Reason)
+		if prev, seen := d.marks[p.ID]; d.started && seen && prev != p.Status && !p.Active {
+			if ev := statusEvent[p.Status]; ev != "" && cfg.notifies(ev) {
+				notify(p.ID, statusLabel[p.Status]+": "+p.Target, firstNonEmpty(p.Task, p.Window)+" — "+p.Reason)
+			}
 		}
 		d.marks[p.ID] = p.Status
 		panes = append(panes, p)
@@ -182,8 +190,12 @@ func (d *daemon) tick(now time.Time) error {
 		}
 	}
 	d.started = true
-	sort.SliceStable(panes, func(i, j int) bool { return lessPane(&panes[i], &panes[j]) })
+	sortPanes(panes)
 	return writeJSON(statePath(), State{Updated: now, Panes: panes})
+}
+
+func sortPanes(panes []Pane) {
+	sort.SliceStable(panes, func(i, j int) bool { return lessPane(&panes[i], &panes[j]) })
 }
 
 func lessPane(a, b *Pane) bool {
@@ -258,15 +270,32 @@ func toggleAck(p *Pane) error {
 	return writeJSON(acksPath(), acks)
 }
 
-// notify posts a macOS notification; argv keeps model text out of AppleScript source.
-func notify(title, body string) {
-	script := []string{"on run argv", `display notification (item 2 of argv) with title (item 1 of argv) sound name "Basso"`, "end run"}
-	var args []string
-	for _, l := range script {
-		args = append(args, "-e", l)
+// statusEvent names the [notify] on events a status change can trigger.
+var statusEvent = map[Status]string{StStuck: "stuck", StNeed: "needs-you", StBlocked: "needs-you", StTurn: "your-turn", StDone: "done"}
+
+// notify posts a desktop notification. On macOS terminal-notifier, when installed, makes a click
+// jump to the pane; otherwise osascript gets argv so model text never becomes AppleScript.
+func notify(paneID, title, body string) {
+	body = clip(strings.Join(strings.Fields(body), " "), 200)
+	switch runtime.GOOS {
+	case "darwin":
+		if tn, err := exec.LookPath("terminal-notifier"); err == nil {
+			cmd := exec.Command(tn, "-title", "paneboard", "-subtitle", title, "-message", body, "-group", paneID)
+			if tm, err := exec.LookPath("tmux"); err == nil {
+				cmd.Args = append(cmd.Args, "-execute", tm+" switch-client -t "+paneID)
+			}
+			_ = cmd.Start()
+			return
+		}
+		script := []string{"on run argv", `display notification (item 2 of argv) with title (item 1 of argv)`, "end run"}
+		var args []string
+		for _, l := range script {
+			args = append(args, "-e", l)
+		}
+		_ = exec.Command("osascript", append(args, title, body)...).Start()
+	case "linux":
+		_ = exec.Command("notify-send", "-a", "paneboard", title, body).Start()
 	}
-	args = append(args, title, clip(strings.Join(strings.Fields(body), " "), 200))
-	_ = exec.Command("osascript", args...).Start()
 }
 
 // ensureDaemon starts a detached daemon when the state file is stale; the lock keeps it single.
