@@ -11,22 +11,27 @@ It needs no setup inside the agents: no hooks, no plugins, no wrapper you have t
 ## What you get
 
 - **Status per session**: stuck, needs you, blocked, your turn, working, done, idle. "Stuck" has real rules: a tool call with no result for too long, a model that has gone silent, or three tool errors in a row.
-- **Where each agent is**: your last request, the agent's plan with the current step, the tool it is running right now, its last reply, background jobs and session cost.
-- **Reply from the dashboard**: `r` opens a composer next to the agent's message. A draft you had already typed in the pane gets replaced rather than appended to, multi-line text arrives intact, and after sending you move to the next session that waits on you. Pending tool approvals can be accepted with `y`.
+- **Where each agent is**: your last request, the agent's plan with the current step, the tool it is running right now, its last reply, and session cost or tokens. Running subagents and background jobs are listed under their agent.
+- **Its repository**: branch, whether it is a linked worktree, how many files are changed, and the branch's pull request with checks and review state (through `gh`, cached).
+- **Reply from the dashboard**: `r` opens a composer next to the agent's message. A draft you had already typed in the pane gets replaced rather than appended to, multi-line text arrives intact, and after sending you move to the next session that waits on you. Pending tool approvals can be accepted with `y`. Everything sent this way is logged; `paneboard log` shows it.
 - **Search every pane**: `f` greps the scrollback of all panes and jumps to the match in copy mode.
+- **Snooze**: `z` mutes a session for half an hour, or however long you say.
 - **A live preview** of the selected pane, scrollable into history.
-- **A status-line counter** (`⚠1 ❓3 ⠋5`) and desktop notifications when an agent gets stuck.
+- **A status-line counter** (`⚠1 ❓3 ⠋5`), desktop notifications, and optional push to your phone through ntfy or Telegram.
+- **Dark and light themes**, picked from your terminal's background, with every color overridable.
 
 ## Supported agents
 
-| Agent | Status from | Plan / progress | Cost | Reply | Approve |
+| Agent | Status from | Plan / progress | Subagents, jobs | Cost | Approve |
 |---|---|---|---|---|---|
-| [omp](https://omp.sh) | title + transcript | `todo` tool | ✓ | ✓ | ✓ |
-| [pi](https://github.com/badlogic/pi-mono) | transcript + screen | — | ✓ | ✓ | no permission prompts in pi |
-| [Claude Code](https://code.claude.com) | transcript + screen | TodoWrite | ✓ | ✓ | ✓ |
-| [Codex CLI](https://github.com/openai/codex) | transcript + screen | `update_plan` | — | ✓ | ✓ |
+| [omp](https://omp.sh) | title + transcript | `todo` | ✓ | $ | ✓ |
+| [pi](https://github.com/badlogic/pi-mono) | transcript + screen | — | — | $ | pi has no permission prompts |
+| [Claude Code](https://code.claude.com) | session file + transcript + screen | TodoWrite, Task tools | ✓ | $ | ✓ |
+| [Codex CLI](https://github.com/openai/codex) | transcript + screen | `update_plan` | ✓ | tokens | ✓ |
+| [opencode](https://opencode.ai) 2.x | database + screen | `todowrite` | ✓ | $ | ✓ |
+| [Gemini CLI](https://github.com/google-gemini/gemini-cli) | title + transcript + screen | `write_todos` | — | tokens | ✓ |
 
-"Screen" means the visible pane text is checked for approval dialogs and question forms, which only reach a transcript after you answer them.
+Reply works for all of them. "Screen" means the visible pane text is checked for approval dialogs and question forms, which only reach a transcript after you answer them. opencode needs the `sqlite3` command-line tool to read its database.
 
 Any other program in a pane still shows up with a live preview and is covered by search. Adding an agent means one file implementing the `Adapter` interface in [agent.go](agent.go); see [agent_omp.go](agent_omp.go) for a complete example.
 
@@ -70,6 +75,7 @@ Want to look around first? `paneboard demo` runs the dashboard on made-up sessio
 | `r` | reply to the agent, approve its tool call, or open its question |
 | `n` | jump to the next session waiting on you |
 | `a` | mark seen: mute a waiting session until it changes |
+| `z` | snooze a session (`30m`, `2h`, minutes); `z` again wakes it |
 | `/` | filter by task, request, reply, path or status |
 | `f` | search the scrollback of every pane |
 | `ctrl+u` `ctrl+d` | scroll the pane preview |
@@ -94,6 +100,21 @@ on = ["stuck"]  # also: "needs-you", "your-turn", "done"
 
 [agents]
 disabled = []   # e.g. ["codex"]
+
+[git]
+pr = true             # ask gh for the branch's pull request; needs gh logged in
+pr_refresh = "2m"     # per branch; default branches are never queried
+
+[push]                # send events to your phone; both are optional
+on = ["stuck", "needs-you"]
+ntfy = ""             # e.g. "https://ntfy.sh/my-agents"
+telegram_token = ""   # bot token from @BotFather
+telegram_chat = ""    # your chat id
+
+[theme]
+name = "auto"         # auto, dark or light
+# colors = { stuck = "#ff5555", selection = "#44475a" }
+# roles: stuck need blocked turn working done idle accent dim fg selection badge-text
 ```
 
 On macOS, install `terminal-notifier` and clicking a notification jumps to the pane. On Linux notifications go through `notify-send`.
@@ -104,7 +125,8 @@ On macOS, install `terminal-notifier` and clicking a notification jumps to the p
 flowchart LR
   tmux[tmux panes] --> d[paneboard daemon<br/>every 2s]
   ps[process tree + lsof] --> d
-  tr[agent transcripts<br/>~/.claude, ~/.codex, ~/.pi, ~/.omp] --> d
+  tr[agent transcripts<br/>~/.claude ~/.codex ~/.pi ~/.omp<br/>~/.gemini opencode.db] --> d
+  git[git + gh, cached] --> d
   d --> s[(~/.cache/paneboard/state.json)]
   s --> ui[paneboard ui]
   s --> st[paneboard status]
@@ -112,7 +134,7 @@ flowchart LR
 
 The daemon starts on its own the first time `paneboard ui` or `paneboard status` runs, and it keeps itself to one instance. Transcripts are read incrementally, so a 30 MB session costs nothing after the first pass. Approval dialogs only reach a transcript after you answer them, so for those the daemon also looks at the pane's visible text.
 
-Everything stays on your machine. paneboard reads transcripts and pane contents and makes no network calls.
+Everything stays on your machine. paneboard reads transcripts and pane contents; the only network traffic is `gh` asking GitHub about pull requests (turn it off with `[git] pr = false`) and the push targets you configure.
 
 ## Quick access from anywhere (kitty, optional)
 
@@ -130,9 +152,9 @@ Run `kitten quick-access-terminal` once, then assign a shortcut to "Quick access
 
 ## Known limitations
 
-- pi and Codex do not keep their transcript open, so paneboard matches it by working directory and start time. Two sessions of the same agent in the same directory may show the same transcript.
-- Claude Code's terminal title does not change while it works, so its status comes from the transcript and lags by one written message.
-- Codex sessions that Codex has already compressed (`.jsonl.zst`) are not read.
+- pi, Codex, opencode and Gemini do not keep their transcript open, so paneboard matches it by working directory and start time. Until a freshly started session writes its first message, it can show the transcript of another session in the same directory.
+- Gemini CLI before the chat-recording releases (e.g. 0.1.x) writes no session file; paneboard then shows only the pane.
+- opencode 1.x databases are not read.
 
 ## Troubleshooting
 

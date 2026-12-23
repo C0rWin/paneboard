@@ -33,6 +33,13 @@ Type "token" Enter Sleep 2.5s
 Down Sleep 1.2s
 Escape Sleep 1s
 
+# Snooze the docs session for half an hour.
+Type "/" Sleep 300ms
+Type "docs" Enter Sleep 800ms
+Type "z" Sleep 600ms
+Enter Sleep 1.5s
+Escape Sleep 1.5s
+
 Type "?" Sleep 2.5s
 Type "x" Sleep 600ms
 Type "q" Sleep 500ms
