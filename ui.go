@@ -1,0 +1,560 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbles/key"
+	"github.com/charmbracelet/bubbles/textarea"
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
+)
+
+type uiMode int
+
+const (
+	modeList uiMode = iota
+	modeFilter
+	modeSearchInput
+	modeResults
+	modeReply
+)
+
+type replyKind int
+
+const (
+	replyText     replyKind = iota
+	replyApproval           // omp shows an approval dialog: y approves
+	replyForm               // an ask form or other dialog that only the pane can answer
+)
+
+type replyCtx struct {
+	id          string
+	target      string
+	adapter     Adapter
+	kind        replyKind
+	approveKeys []string
+	suggestion  string // the agent's grey next-message guess, insertable with tab
+	draft       bool   // composer was prefilled with text already typed in the pane
+}
+
+// isQuestionTool reports tools that open a question form only the pane can answer.
+func isQuestionTool(name string) bool {
+	switch name {
+	case "ask", "AskUserQuestion", "request_user_input":
+		return true
+	}
+	return false
+}
+
+var statusLabel = map[Status]string{
+	StStuck: "stuck", StNeed: "needs you", StBlocked: "blocked", StTurn: "your turn",
+	StWorking: "working", StDone: "done", StIdle: "idle", StShell: "pane",
+}
+
+var (
+	statusColor = map[Status]lipgloss.Color{
+		StStuck: "#ff5555", StNeed: "#ffb86c", StBlocked: "#ff79c6", StTurn: "#8be9fd",
+		StWorking: "#50fa7b", StDone: "#bd93f9", StIdle: "#6272a4", StShell: "#6272a4",
+	}
+	dimStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#6272a4"))
+	hitStyle = lipgloss.NewStyle().Reverse(true)
+)
+
+const reset = "\x1b[0m"
+
+type hit struct {
+	pane Pane
+	line int
+	text string
+}
+
+type tickMsg struct{}
+
+type previewMsg struct {
+	id    string
+	lines []string
+}
+
+type searchMsg struct {
+	query string
+	hits  []hit
+	texts map[string][]string
+}
+
+type model struct {
+	st         State
+	view       []int
+	cur, top   int
+	selID      string
+	mode       uiMode
+	in         textinput.Model
+	filter     string
+	agentsOnly bool
+	preview    previewMsg
+	hits       []hit
+	hcur, htop int
+	texts      map[string][]string
+	query      string
+	note       string
+	w, h       int
+	jumpID     string
+	jumpQuery  string
+	lineOwner  []int // list line on screen → view index, from the last render
+	ta         textarea.Model
+	reply      replyCtx
+}
+
+func runUI() error {
+	ensureDaemon()
+	// termenv treats any CI=… as "not a terminal" and drops all colors; tmux's global
+	// environment here carries CI=true from the agent that started the server.
+	lipgloss.SetColorProfile(termenv.NewOutput(os.Stdout, termenv.WithUnsafe()).EnvColorProfile())
+	in := textinput.New()
+	in.Prompt = ""
+	ta := textarea.New()
+	ta.Prompt = ""
+	ta.ShowLineNumbers = false
+	ta.CharLimit = 0
+	ta.SetHeight(5)
+	ta.FocusedStyle.CursorLine = lipgloss.NewStyle()
+	ta.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("alt+enter", "ctrl+j"))
+	m := &model{in: in, ta: ta, agentsOnly: true}
+	m.reload()
+	res, err := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion()).Run()
+	if err != nil {
+		return err
+	}
+	if fm := res.(*model); fm.jumpID != "" {
+		return jump(fm.jumpID, fm.jumpQuery)
+	}
+	return nil
+}
+
+func tick() tea.Cmd {
+	return tea.Tick(time.Second, func(time.Time) tea.Msg { return tickMsg{} })
+}
+
+func capturePreview(id string) tea.Cmd {
+	return func() tea.Msg {
+		text, _ := capture(id, true, 0)
+		lines := strings.Split(strings.TrimRight(text, "\n "), "\n")
+		return previewMsg{id, lines}
+	}
+}
+
+func (m *model) Init() tea.Cmd {
+	return tea.Batch(tick(), m.previewCmd())
+}
+
+func (m *model) reload() {
+	if st, err := loadState(); err == nil {
+		m.st = st
+	}
+	m.refreshView()
+}
+
+func (m *model) refreshView() {
+	m.view = m.view[:0]
+	tokens := strings.Fields(strings.ToLower(m.filter))
+	for i := range m.st.Panes {
+		p := &m.st.Panes[i]
+		if m.agentsOnly && p.Agent == "" {
+			continue
+		}
+		if len(tokens) > 0 && !matchAll(haystack(p), tokens) {
+			continue
+		}
+		m.view = append(m.view, i)
+	}
+	m.cur = 0
+	for vi, i := range m.view {
+		if m.st.Panes[i].ID == m.selID {
+			m.cur = vi
+		}
+	}
+	m.syncSel()
+}
+
+func (m *model) syncSel() {
+	if m.cur >= len(m.view) {
+		m.cur = max(len(m.view)-1, 0)
+	}
+	if len(m.view) > 0 {
+		m.selID = m.st.Panes[m.view[m.cur]].ID
+	}
+}
+
+func haystack(p *Pane) string {
+	parts := []string{p.Target, p.Window, p.Cmd, p.Path, p.Task, p.Title, p.Reason, statusLabel[p.Status], string(p.Status)}
+	if s := p.Sess; s != nil {
+		_, _, phase, cur := s.Progress()
+		parts = append(parts, s.Goal, clip(s.LastText, 400), s.Action, phase, cur)
+	}
+	return strings.ToLower(strings.Join(parts, "\x00"))
+}
+
+func matchAll(h string, tokens []string) bool {
+	for _, t := range tokens {
+		if !strings.Contains(h, t) {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *model) selected() *Pane {
+	if m.mode == modeResults {
+		if m.hcur < len(m.hits) {
+			return &m.hits[m.hcur].pane
+		}
+		return nil
+	}
+	if m.cur < len(m.view) {
+		return &m.st.Panes[m.view[m.cur]]
+	}
+	return nil
+}
+
+func (m *model) previewCmd() tea.Cmd {
+	if p := m.selected(); p != nil && m.mode != modeResults {
+		return capturePreview(p.ID)
+	}
+	return nil
+}
+
+func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.w, m.h = msg.Width, msg.Height
+		return m, nil
+	case tickMsg:
+		if m.mode != modeResults {
+			m.reload()
+		}
+		return m, tea.Batch(tick(), m.previewCmd())
+	case previewMsg:
+		m.preview = msg
+		return m, nil
+	case searchMsg:
+		m.hits, m.texts, m.query, m.hcur, m.htop = msg.hits, msg.texts, msg.query, 0, 0
+		m.mode = modeResults
+		if len(m.hits) == 0 {
+			m.mode, m.note = modeList, fmt.Sprintf("no matches for %q", msg.query)
+		}
+		return m, nil
+	case tea.MouseMsg:
+		return m.updateMouse(msg)
+	case tea.KeyMsg:
+		if msg.String() == "ctrl+c" {
+			return m, tea.Quit
+		}
+		switch m.mode {
+		case modeFilter, modeSearchInput:
+			return m.updateInput(msg)
+		case modeResults:
+			return m.updateResults(msg)
+		case modeReply:
+			return m.updateReply(msg)
+		}
+		return m.updateList(msg)
+	}
+	return m, nil
+}
+
+func (m *model) startInput(mode uiMode, value string) tea.Cmd {
+	m.mode, m.note = mode, ""
+	m.in.SetValue(value)
+	m.in.CursorEnd()
+	return m.in.Focus()
+}
+
+func (m *model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	m.note = ""
+	switch msg.String() {
+	case "q":
+		return m, tea.Quit
+	case "esc":
+		if m.filter != "" {
+			m.filter = ""
+			m.refreshView()
+			return m, m.previewCmd()
+		}
+		return m, tea.Quit
+	case "up", "k":
+		m.move(-1)
+	case "down", "j":
+		m.move(1)
+	case "pgup":
+		m.move(-(m.h - 3))
+	case "pgdown":
+		m.move(m.h - 3)
+	case "home", "g":
+		m.move(-len(m.view))
+	case "end", "G":
+		m.move(len(m.view))
+	case "enter":
+		if p := m.selected(); p != nil {
+			m.jumpID = p.ID
+			return m, tea.Quit
+		}
+	case "/":
+		return m, m.startInput(modeFilter, m.filter)
+	case "f", "ctrl+f":
+		return m, m.startInput(modeSearchInput, m.query)
+	case "r":
+		return m, m.startReply()
+	case "n":
+		m.nextWaiting("")
+	case "a":
+		if p := m.selected(); p != nil {
+			if err := toggleAck(p); err != nil {
+				m.note = err.Error()
+			} else {
+				p.Acked = !p.Acked
+			}
+		}
+	case "tab":
+		m.agentsOnly = !m.agentsOnly
+		m.refreshView()
+	default:
+		return m, nil
+	}
+	return m, m.previewCmd()
+}
+
+// updateMouse: wheel moves the selection, a click selects, a click on the selection opens it.
+func (m *model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if m.mode != modeList || msg.Action != tea.MouseActionPress {
+		return m, nil
+	}
+	switch msg.Button {
+	case tea.MouseButtonWheelUp:
+		m.move(-1)
+	case tea.MouseButtonWheelDown:
+		m.move(1)
+	case tea.MouseButtonLeft:
+		y := msg.Y - 2 // header and the blank line under it
+		if msg.X >= listWidth(m.w) || y < 0 || y >= len(m.lineOwner) || m.lineOwner[y] < 0 {
+			return m, nil
+		}
+		if m.lineOwner[y] == m.cur {
+			m.jumpID = m.selID
+			return m, tea.Quit
+		}
+		m.cur = m.lineOwner[y]
+		m.syncSel()
+	default:
+		return m, nil
+	}
+	return m, m.previewCmd()
+}
+
+// startReply opens the composer for the selected agent, or explains why the pane must be
+// answered in place (forms) and offers y for approvals.
+func (m *model) startReply() tea.Cmd {
+	p := m.selected()
+	if p == nil || p.Agent == "" {
+		m.note = "not an agent session"
+		return nil
+	}
+	a := adapterByName(p.Agent)
+	if a == nil {
+		m.note = "unknown agent " + p.Agent
+		return nil
+	}
+	m.reply = replyCtx{id: p.ID, target: p.Target, adapter: a}
+	m.mode, m.note = modeReply, ""
+	if p.TitleState == string(StateAttention) {
+		m.reply.kind = replyForm
+		if ap, ok := a.(approver); ok && p.Sess != nil && len(p.Sess.Pending) > 0 && !slices.ContainsFunc(p.Sess.Pending, isQuestionTool) {
+			m.reply.kind, m.reply.approveKeys = replyApproval, ap.ApproveKeys()
+		}
+		return m.previewCmd()
+	}
+	m.ta.Reset()
+	if text, suggestion := inputLine(a, p.ID); suggestion {
+		m.reply.suggestion = text
+	} else if text != "" {
+		m.ta.SetValue(text)
+		m.reply.draft = true
+	}
+	return m.ta.Focus()
+}
+
+func (m *model) updateReply(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	r := &m.reply
+	switch k := msg.String(); {
+	case k == "esc":
+		m.mode = modeList
+		m.ta.Blur()
+		return m, m.previewCmd()
+	case k == "ctrl+o" || (k == "enter" && r.kind != replyText):
+		m.jumpID = r.id
+		return m, tea.Quit
+	case r.kind == replyApproval && k == "y":
+		m.finishReply(approve(r.id, r.approveKeys), "approved in "+r.target)
+		return m, m.previewCmd()
+	case r.kind != replyText:
+		return m, nil
+	case k == "enter":
+		text := strings.TrimSpace(m.ta.Value())
+		if text == "" {
+			return m, nil
+		}
+		m.finishReply(sendPrompt(r.adapter, r.id, text), "sent to "+r.target)
+		return m, m.previewCmd()
+	case k == "tab" && r.suggestion != "" && m.ta.Value() == "":
+		m.ta.SetValue(r.suggestion)
+		return m, nil
+	}
+	var cmd tea.Cmd
+	m.ta, cmd = m.ta.Update(msg)
+	return m, cmd
+}
+
+func (m *model) finishReply(err error, ok string) {
+	m.mode = modeList
+	m.ta.Blur()
+	if err != nil {
+		m.note = "not sent: " + err.Error()
+		return
+	}
+	m.note = "✓ " + ok
+	m.nextWaiting(m.reply.id)
+}
+
+// nextWaiting moves the selection to the next pane that waits on the user, wrapping around;
+// skip is a pane just answered whose status the daemon has not refreshed yet.
+func (m *model) nextWaiting(skip string) {
+	for d := 1; d <= len(m.view); d++ {
+		vi := (m.cur + d) % len(m.view)
+		p := &m.st.Panes[m.view[vi]]
+		if p.ID == skip {
+			continue
+		}
+		if g := groupOf(p).key; g == "stuck" || g == "need" || g == "turn" {
+			m.cur = vi
+			m.syncSel()
+			return
+		}
+	}
+	if m.note == "" {
+		m.note = "nobody else is waiting"
+	}
+}
+
+func (m *model) move(d int) {
+	m.cur = min(max(m.cur+d, 0), max(len(m.view)-1, 0))
+	m.syncSel()
+}
+
+func (m *model) updateInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		if m.mode == modeFilter {
+			m.filter = ""
+			m.refreshView()
+		}
+		m.mode = modeList
+		m.in.Blur()
+		return m, m.previewCmd()
+	case "enter":
+		value := strings.TrimSpace(m.in.Value())
+		mode := m.mode
+		m.mode = modeList
+		m.in.Blur()
+		if mode == modeSearchInput && value != "" {
+			m.note = fmt.Sprintf("searching for %q…", value)
+			return m, searchPanes(value, m.st.Panes)
+		}
+		return m, m.previewCmd()
+	}
+	var cmd tea.Cmd
+	m.in, cmd = m.in.Update(msg)
+	if m.mode == modeFilter {
+		m.filter = m.in.Value()
+		m.refreshView()
+	}
+	return m, cmd
+}
+
+func (m *model) updateResults(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc", "q":
+		m.mode = modeList
+		m.reload()
+		return m, m.previewCmd()
+	case "up", "k":
+		m.hcur = max(m.hcur-1, 0)
+	case "down", "j":
+		m.hcur = min(m.hcur+1, max(len(m.hits)-1, 0))
+	case "pgup":
+		m.hcur = max(m.hcur-(m.h-3), 0)
+	case "pgdown":
+		m.hcur = min(m.hcur+(m.h-3), max(len(m.hits)-1, 0))
+	case "enter":
+		if m.hcur < len(m.hits) {
+			m.jumpID, m.jumpQuery = m.hits[m.hcur].pane.ID, strings.TrimSpace(m.hits[m.hcur].text)
+			return m, tea.Quit
+		}
+	case "f", "/":
+		return m, m.startInput(modeSearchInput, m.query)
+	}
+	return m, nil
+}
+
+// searchPanes greps every pane's scrollback; newest matches first within each pane.
+func searchPanes(query string, panes []Pane) tea.Cmd {
+	panes = append([]Pane(nil), panes...)
+	return func() tea.Msg {
+		q := strings.ToLower(query)
+		texts := make([][]string, len(panes))
+		done := make(chan struct{})
+		sem := make(chan struct{}, 8)
+		for i := range panes {
+			go func() {
+				sem <- struct{}{}
+				defer func() { <-sem; done <- struct{}{} }()
+				text, err := capture(panes[i].ID, false, -5000)
+				if err == nil {
+					texts[i] = strings.Split(strings.TrimRight(text, "\n"), "\n")
+				}
+			}()
+		}
+		for range panes {
+			<-done
+		}
+		res := searchMsg{query: query, texts: map[string][]string{}}
+		for i, lines := range texts {
+			var mine []hit
+			seen := map[string]int{}
+			// TUI redraws repeat lines in scrollback; keep the newest copy of each.
+			for n, l := range lines {
+				if !strings.Contains(strings.ToLower(l), q) {
+					continue
+				}
+				t := strings.TrimSpace(l)
+				if k, ok := seen[t]; ok {
+					mine[k].line = n
+					continue
+				}
+				seen[t] = len(mine)
+				mine = append(mine, hit{pane: panes[i], line: n, text: l})
+			}
+			if len(mine) == 0 {
+				continue
+			}
+			res.texts[panes[i].ID] = lines
+			for k := len(mine) - 1; k >= 0 && len(res.hits) < 2000; k-- {
+				res.hits = append(res.hits, mine[k])
+			}
+		}
+		return res
+	}
+}

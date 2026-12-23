@@ -1,0 +1,285 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const (
+	tickEvery    = 2 * time.Second
+	lsofEvery    = 20 * time.Second
+	staleAfter   = 15 * time.Second
+	tmuxGoneTick = 5
+)
+
+func cacheDir() string {
+	d := filepath.Join(os.Getenv("HOME"), ".cache", "paneboard")
+	_ = os.MkdirAll(d, 0o755)
+	return d
+}
+
+func statePath() string { return filepath.Join(cacheDir(), "state.json") }
+func acksPath() string  { return filepath.Join(cacheDir(), "acks.json") }
+
+type daemon struct {
+	tails    map[string]Tailer
+	files    map[int]string // agent pid → transcript path ("" while unknown)
+	lsofAt   time.Time
+	marks    map[string]Status
+	started  bool
+	failures int
+}
+
+func runDaemon() error {
+	lock, err := os.OpenFile(filepath.Join(cacheDir(), "daemon.lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return err
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil
+		}
+		return err
+	}
+	exe, _ := os.Executable()
+	exeTime := modTime(exe)
+	d := &daemon{tails: map[string]Tailer{}, files: map[int]string{}, marks: map[string]Status{}}
+	for {
+		if err := d.tick(time.Now()); err != nil {
+			log.Print(err)
+			if d.failures++; d.failures >= tmuxGoneTick {
+				return fmt.Errorf("tmux unreachable, exiting: %w", err)
+			}
+		} else {
+			d.failures = 0
+		}
+		// A rebuilt binary takes over without restarting tmux.
+		if t := modTime(exe); !t.Equal(exeTime) && !t.IsZero() {
+			return syscall.Exec(exe, os.Args, os.Environ())
+		}
+		time.Sleep(tickEvery)
+	}
+}
+
+func modTime(path string) time.Time {
+	st, err := os.Stat(path)
+	if err != nil {
+		return time.Time{}
+	}
+	return st.ModTime()
+}
+
+func (d *daemon) tick(now time.Time) error {
+	raw, err := listPanes()
+	if err != nil {
+		return err
+	}
+	procs := readProcs()
+	type agentProc struct {
+		a   Adapter
+		pid int
+	}
+	found := map[string]agentProc{}
+	var pids []int
+	refresh := now.Sub(d.lsofAt) > lsofEvery
+	for _, p := range raw {
+		for _, a := range adapters {
+			if pid := procs.find(p.PID, a.Matches); pid != 0 {
+				found[p.ID] = agentProc{a, pid}
+				pids = append(pids, pid)
+				if _, ok := d.files[pid]; !ok {
+					refresh = true
+				}
+				break
+			}
+		}
+	}
+	if refresh {
+		open := openFiles(pids)
+		files := map[int]string{}
+		for _, rp := range raw {
+			if ap, ok := found[rp.ID]; ok {
+				files[ap.pid] = ap.a.Transcript(open[ap.pid], rp.Path, procs.procs[ap.pid].started)
+			}
+		}
+		d.files, d.lsofAt = files, now
+	}
+
+	acks := loadAcks()
+	used := map[string]bool{}
+	panes := make([]Pane, 0, len(raw))
+	for _, rp := range raw {
+		p := rp.Pane
+		if ap, ok := found[p.ID]; ok {
+			p.Agent = ap.a.Name()
+			if st, task, ok := ap.a.ParseTitle(p.Title); ok {
+				p.TitleState, p.Task = string(st), task
+			}
+			if file := d.files[ap.pid]; file != "" {
+				used[file] = true
+				t := d.tails[file]
+				if t == nil {
+					t = ap.a.NewTailer(file)
+					d.tails[file] = t
+				}
+				if err := t.update(); err != nil {
+					log.Printf("%s: %v", file, err)
+				}
+				p.Sess = t.snapshot()
+			}
+			// Approval dialogs reach the transcript only after the answer; the screen shows them now.
+			sr, ok := ap.a.(screenReader)
+			if ok && p.TitleState != string(StateAttention) && (p.Sess == nil || len(p.Sess.Pending) > 0) {
+				if text, err := capture(p.ID, false, 0); err == nil {
+					if st := sr.Screen(text); st != StateUnknown {
+						p.TitleState = string(st)
+					}
+				}
+			}
+		} else {
+			// No agent process below the pane (e.g. it runs over ssh): trust a recognizable title.
+			for _, a := range adapters {
+				if st, task, ok := a.ParseTitle(p.Title); ok {
+					p.Agent, p.TitleState, p.Task = a.Name(), string(st), task
+					break
+				}
+			}
+		}
+		p.Status, p.Reason = classify(&p, now)
+		if at, ok := acks[p.ID]; ok && !lastChange(&p).After(time.UnixMilli(at)) {
+			p.Acked = true
+		}
+		if prev, seen := d.marks[p.ID]; d.started && p.Status == StStuck && (!seen || prev != StStuck) && !p.Active {
+			notify("Agent stuck: "+p.Target, firstNonEmpty(p.Task, p.Window)+" — "+p.Reason)
+		}
+		d.marks[p.ID] = p.Status
+		panes = append(panes, p)
+	}
+	for f := range d.tails {
+		if !used[f] {
+			delete(d.tails, f)
+		}
+	}
+	for id := range d.marks {
+		if !hasPane(panes, id) {
+			delete(d.marks, id)
+		}
+	}
+	d.started = true
+	sort.SliceStable(panes, func(i, j int) bool { return lessPane(&panes[i], &panes[j]) })
+	return writeJSON(statePath(), State{Updated: now, Panes: panes})
+}
+
+func lessPane(a, b *Pane) bool {
+	if ka, kb := sortKey(a), sortKey(b); ka != kb {
+		return ka < kb
+	}
+	return a.Target < b.Target
+}
+
+// lastChange is what an ack is compared against: anything newer re-raises the pane.
+func lastChange(p *Pane) time.Time {
+	if p.Sess != nil {
+		return p.Sess.LastEvent
+	}
+	return p.Activity
+}
+
+func hasPane(panes []Pane, id string) bool {
+	for i := range panes {
+		if panes[i].ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func firstNonEmpty(s ...string) string {
+	for _, v := range s {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func writeJSON(path string, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func loadState() (State, error) {
+	var st State
+	b, err := os.ReadFile(statePath())
+	if err != nil {
+		return st, err
+	}
+	return st, json.Unmarshal(b, &st)
+}
+
+func loadAcks() map[string]int64 {
+	acks := map[string]int64{}
+	if b, err := os.ReadFile(acksPath()); err == nil {
+		_ = json.Unmarshal(b, &acks)
+	}
+	return acks
+}
+
+func toggleAck(p *Pane) error {
+	acks := loadAcks()
+	if p.Acked {
+		delete(acks, p.ID)
+	} else {
+		acks[p.ID] = time.Now().UnixMilli()
+	}
+	return writeJSON(acksPath(), acks)
+}
+
+// notify posts a macOS notification; argv keeps model text out of AppleScript source.
+func notify(title, body string) {
+	script := []string{"on run argv", `display notification (item 2 of argv) with title (item 1 of argv) sound name "Basso"`, "end run"}
+	var args []string
+	for _, l := range script {
+		args = append(args, "-e", l)
+	}
+	args = append(args, title, clip(strings.Join(strings.Fields(body), " "), 200))
+	_ = exec.Command("osascript", args...).Start()
+}
+
+// ensureDaemon starts a detached daemon when the state file is stale; the lock keeps it single.
+func ensureDaemon() {
+	if st, err := loadState(); err == nil && time.Since(st.Updated) < staleAfter {
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	logf, err := os.OpenFile(filepath.Join(cacheDir(), "daemon.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return
+	}
+	defer logf.Close()
+	cmd := exec.Command(exe, "daemon")
+	cmd.Stdout, cmd.Stderr = logf, logf
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if cmd.Start() == nil {
+		_ = cmd.Process.Release()
+	}
+}
