@@ -17,6 +17,7 @@ type Config struct {
 		Tool  duration `toml:"tool"`  // a tool call without a result
 		Wait  duration `toml:"wait"`  // waiting on subagents or background jobs
 		Idle  duration `toml:"idle"`  // waiting on you this long counts as idle
+		Hung  duration `toml:"hung"`  // a tool's processes using no CPU this long; 0 turns it off
 	} `toml:"stuck"`
 	Notify struct {
 		On []string `toml:"on"` // stuck, needs-you, your-turn, done
@@ -68,6 +69,7 @@ func defaultConfig() Config {
 	c.Stuck.Tool.Duration = 30 * time.Minute
 	c.Stuck.Wait.Duration = 45 * time.Minute
 	c.Stuck.Idle.Duration = time.Hour
+	c.Stuck.Hung.Duration = 10 * time.Minute
 	c.Notify.On = []string{"stuck"}
 	c.Git.PR = true
 	c.Git.PRRefresh.Duration = 2 * time.Minute

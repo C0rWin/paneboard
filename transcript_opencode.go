@@ -89,7 +89,7 @@ var opencodeQuery = strings.NewReplacer(
 	"{p}", strings.ReplaceAll(opencodePartCols, "{d}", "p.data"), "{c}", strings.ReplaceAll(opencodePartCols, "{d}", "c.value"),
 	"{pf}", strings.ReplaceAll(opencodeFileCol, "{d}", "p.data"), "{cf}", strings.ReplaceAll(opencodeFileCol, "{d}", "c.value"),
 ).Replace(`
-SELECT 's' k, 0 seq, 0 ord, '' typ, '' txt, '' name, '' status, '' err, '' intent, NULL todos, time_busy t0, time_idle t1,
+SELECT 's' k, 0 seq, 0 ord, '' typ, '' txt, version name, '' status, '' err, '' intent, NULL todos, time_busy t0, time_idle t1,
  max(time_updated, coalesce((SELECT max(time_updated) FROM session_v2 WHERE parent_id=%[1]s), 0)) u,
  cost, tokens_input+tokens_output+tokens_reasoning tok,
  tokens_input i, tokens_output o, tokens_reasoning r, tokens_cache_read cr, tokens_cache_write cw, NULL files FROM session_v2 WHERE id=%[1]s
@@ -111,6 +111,15 @@ SELECT 'p', m.seq, c.key, {c}, m.time_updated, 0, 0, 0, 0, 0, 0, 0, {cf}
 UNION ALL
 SELECT * FROM (SELECT 'j', 0, 0, kind, title, id, status, '', '', NULL, time_created, 0, time_updated, 0, 0, 0, 0, 0, 0, 0, NULL
  FROM job WHERE session_id=%[1]s ORDER BY time_updated DESC LIMIT 20)
+UNION ALL
+SELECT 'x', 0, 0, 'message/'||type, '', '', '', '', '', NULL, 0, 0, max(time_updated), 0, count(*), 0, 0, 0, 0, 0, NULL
+ FROM session_message WHERE session_id=%[1]s AND time_updated>=%[2]d
+ AND type NOT IN ('user','idle','assistant','compaction','synthetic','system') GROUP BY type
+UNION ALL
+SELECT 'x', 0, 0, 'part/'||type, '', '', '', '', '', NULL, 0, 0, max(time_updated), 0, count(*), 0, 0, 0, 0, 0, NULL
+ FROM session_part WHERE session_id=%[1]s AND time_updated>=%[2]d AND type NOT IN
+ ('text','tool','reasoning','file','patch','subtask','agent','snapshot','retry','compaction','step-start','step-finish')
+ GROUP BY type
 ORDER BY u, seq, ord`)
 
 // opencodeKey orders parts across a session: message seq, then the part's position in it.
@@ -155,12 +164,18 @@ func (t *opencodeTailer) handle(r *opencodeRow) {
 	switch r.K {
 	case "s":
 		t.s.Cost, t.s.Tokens, t.busy, t.idle = r.Cost, r.Tok, r.T0, r.T1
+		t.s.Version = r.Name
 		// opencode keeps reasoning apart from output and input apart from the cache.
 		t.s.Usage = Usage{Input: r.In, Output: r.Out + r.Rsn, CacheRead: r.CR, CacheWrite: r.CW, Reasoning: r.Rsn}
 	case "m":
+		t.s.note(r.Typ, true, 1)
 		t.message(r, at)
 	case "p":
+		t.s.note(r.Typ, true, 1)
 		t.part(r, at)
+	case "x":
+		// Rows of types the query does not read, counted in tok.
+		t.s.note(r.Typ, false, int(r.Tok))
 	case "j":
 		// Jobs are re-read whole each query; update() cleared the list.
 		t.s.Jobs = append(t.s.Jobs, Job{ID: r.Name, Type: r.Typ, Status: r.Status, Label: r.Txt})

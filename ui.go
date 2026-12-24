@@ -30,7 +30,7 @@ const (
 
 var statusLabel = map[Status]string{
 	StStuck: "stuck", StNeed: "needs you", StBlocked: "blocked", StTurn: "your turn",
-	StWorking: "working", StDone: "done", StIdle: "idle", StShell: "pane",
+	StWorking: "working", StDone: "done", StIdle: "idle", StShell: "pane", StUnknown: "unknown",
 }
 
 const reset = "\x1b[0m"

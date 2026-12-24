@@ -233,7 +233,7 @@ func TestGeminiTailer(t *testing.T) {
 			if err := tl.update(); err != nil {
 				t.Fatal(err)
 			}
-			got := *tl.snapshot()
+			got := withoutDrift(*tl.snapshot())
 			c.want.File = path
 			if !reflect.DeepEqual(got, c.want) {
 				t.Fatalf("got  %+v\nwant %+v", got, c.want)

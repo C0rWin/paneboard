@@ -80,6 +80,7 @@ func main() {
 
 var statusIcon = map[Status]string{
 	StStuck: "⚠", StNeed: "❓", StBlocked: "⛔", StTurn: "💬", StWorking: "⠋", StDone: "✓", StIdle: "·", StShell: " ",
+	StUnknown: "?",
 }
 
 func statusLine() string {

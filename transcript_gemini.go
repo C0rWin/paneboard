@@ -344,6 +344,9 @@ func geminiGoal(text string) string {
 	return text
 }
 
+// geminiKnown are the message types the CLI records; warnings are knowingly skipped.
+var geminiKnown = map[string]bool{"user": true, "gemini": true, "error": true, "info": true, "warning": true}
+
 // derive rebuilds the session from the messages in order; ids repeat as messages change, so
 // replaying them is simpler than patching state.
 func (t *geminiTailer) derive() {
@@ -359,6 +362,7 @@ func (t *geminiTailer) derive() {
 			s.LastEvent = m.at
 		}
 		s.Tokens += m.tokens
+		s.note(m.typ, geminiKnown[m.typ], 1)
 		switch m.typ {
 		case "user":
 			switch {

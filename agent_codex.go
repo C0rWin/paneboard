@@ -160,6 +160,7 @@ type codexMeta struct {
 		Cwd        string          `json:"cwd"`
 		Originator string          `json:"originator"`
 		Source     json.RawMessage `json:"source"`
+		CLIVersion string          `json:"cli_version"`
 	} `json:"payload"`
 }
 

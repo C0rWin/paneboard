@@ -212,7 +212,7 @@ func TestPiTailer(t *testing.T) {
 				t.Fatal(err)
 			}
 			c.want.File = path
-			if got := *tl.snapshot(); !reflect.DeepEqual(got, c.want) {
+			if got := withoutDrift(*tl.snapshot()); !reflect.DeepEqual(got, c.want) {
 				t.Fatalf("got  %+v\nwant %+v", got, c.want)
 			}
 		})

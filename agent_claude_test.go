@@ -149,7 +149,8 @@ func TestClaudeTailer(t *testing.T) {
 		want    Session
 	}{
 		{"working.jsonl", Session{
-			Goal: "add a retry to the weather fetcher", GoalAt: at("2026-12-23T09:00:00Z"),
+			Version: "2.1.355",
+			Goal:    "add a retry to the weather fetcher", GoalAt: at("2026-12-23T09:00:00Z"),
 			LastText: "I'll track this with a short plan.", LastTextAt: at("2026-12-23T09:00:02.1Z"),
 			Action: "Read · /work/demo/fetch/client.go", ActionAt: at("2026-12-23T09:00:14Z"),
 			Pending: []string{"Read"}, PendingAt: at("2026-12-23T09:00:14Z"), ErrStreak: 2,
@@ -185,7 +186,7 @@ func TestClaudeTailer(t *testing.T) {
 			if err := tl.update(); err != nil {
 				t.Fatal(err)
 			}
-			got := *tl.snapshot()
+			got := withoutDrift(*tl.snapshot())
 			c.want.File = path
 			if !reflect.DeepEqual(got, c.want) {
 				t.Fatalf("got  %+v\nwant %+v", got, c.want)

@@ -1,6 +1,9 @@
 package main
 
-import "time"
+import (
+	"math/bits"
+	"time"
+)
 
 type Status string
 
@@ -13,6 +16,8 @@ const (
 	StDone    Status = "done"
 	StIdle    Status = "idle"
 	StShell   Status = "shell"
+	// StUnknown is a transcript paneboard can no longer read, typically after a CLI update.
+	StUnknown Status = "unknown"
 )
 
 type Task struct {
@@ -64,6 +69,53 @@ type Session struct {
 	Turns       int           `json:"turns,omitempty"`  // user prompts
 	Waited      time.Duration `json:"waited,omitempty"` // time the agent sat finished before the next prompt
 	Files       []string      `json:"files,omitempty"`  // edited paths as the agent wrote them, latest last
+
+	Version string    `json:"version,omitempty"`  // the CLI's own version, when the transcript has it
+	Unknown []Unknown `json:"unknown,omitempty"`  // record types the parser does not read
+	ReadErr string    `json:"read_err,omitempty"` // the last read of the transcript failed
+	recent  uint64    // the latest records, newest in bit 0: 1 = not understood
+	records int       // records in recent, up to 64
+}
+
+// Unknown counts transcript records of one type the parser does not read.
+type Unknown struct {
+	Type  string `json:"type"`
+	Count int    `json:"count"`
+}
+
+const maxUnknown = 8
+
+// note counts n records of typ; known is false for a type the parser does not read.
+func (s *Session) note(typ string, known bool, n int) {
+	if n <= 0 {
+		return
+	}
+	for range min(n, 64) {
+		s.recent <<= 1
+		if !known {
+			s.recent |= 1
+		}
+	}
+	s.records = min(s.records+n, 64)
+	if known {
+		return
+	}
+	for i := range s.Unknown {
+		if s.Unknown[i].Type == typ {
+			s.Unknown[i].Count += n
+			return
+		}
+	}
+	if len(s.Unknown) < maxUnknown {
+		s.Unknown = append(s.Unknown, Unknown{typ, n})
+	}
+}
+
+// unreadable says a quarter or more of the latest records were not understood, so state read
+// from the transcript would be a guess. One new record type now and then stays below that.
+func (s *Session) unreadable() bool {
+	n := bits.OnesCount64(s.recent)
+	return n >= 4 && n*4 >= s.records
 }
 
 // Usage counts tokens Anthropic-style: Input excludes cached tokens, so OpenAI-style
@@ -218,6 +270,16 @@ type Pane struct {
 	Git        *GitInfo   `json:"git,omitempty"`   // the pane path's repository, else the newest edited one
 	Repos      []*GitInfo `json:"repos,omitempty"` // repositories the session edited, newest edit first
 	Overlap    []Overlap  `json:"overlap,omitempty"`
+	Proc       *ToolProc  `json:"proc,omitempty"` // processes of the tool call in flight
+}
+
+// ToolProc is what the processes a pending tool call started are doing.
+type ToolProc struct {
+	Cmd   string        `json:"cmd"`           // the busiest one, or the newest when none is
+	CPU   time.Duration `json:"cpu"`           // their CPU time so far
+	CPUAt time.Time     `json:"cpu_at"`        // when that last grew
+	Net   bool          `json:"net,omitempty"` // one holds a network connection: waiting on a server
+	pids  []int
 }
 
 type State struct {
@@ -265,7 +327,7 @@ func (p *Pane) muted() bool {
 }
 
 func sortKey(p *Pane) int {
-	k := map[Status]int{StStuck: 0, StNeed: 10, StBlocked: 20, StTurn: 30, StWorking: 40, StDone: 50, StIdle: 60, StShell: 70}[p.Status]
+	k := map[Status]int{StStuck: 0, StNeed: 10, StBlocked: 20, StTurn: 30, StUnknown: 35, StWorking: 40, StDone: 50, StIdle: 60, StShell: 70}[p.Status]
 	switch {
 	case !p.Snoozed.IsZero():
 		k = 55

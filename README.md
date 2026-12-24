@@ -19,7 +19,7 @@ It needs no setup inside the agents: no hooks, no plugins, no wrapper you have t
 
 ## What you get
 
-- **Status per session**: stuck, needs you, blocked, your turn, working, done, idle. "Stuck" has real rules: a tool call with no result for too long, a model that has gone silent, or three tool errors in a row.
+- **Status per session**: stuck, needs you, blocked, your turn, working, done, idle. "Stuck" has real rules: a tool call with no result for too long, a model that has gone silent, or three tool errors in a row. A long tool call is judged by its processes: a build still using CPU stays working, a command with no CPU and no network connection for 10 minutes (usually one waiting for input) is stuck. When an agent's update changes its transcript format, the session shows **unknown** with the record types paneboard didn't recognize, rather than a guess.
 - **Where each agent is**: your last request, the agent's plan with the current step, the tool it is running right now, its last reply, and session cost or tokens. Running subagents and background jobs are listed under their agent.
 - **How much of the session is used up**: the model, how full its context window is, tokens by kind (input, output, cache, thinking) with the cache hit rate, how many times the context was compacted, Codex's 5-hour and weekly limits, how long the session has run, how many prompts it took, the cost per hour, and how long the agent sat finished waiting for you.
 - **What it touched**: the files the agent edited in this session, and a warning when two agents edit the same file, even from different worktrees of one repository.
@@ -167,6 +167,7 @@ quiet = "10m"   # working, but nothing logged and no tool running
 tool  = "30m"   # a tool call without a result
 wait  = "45m"   # waiting on subagents or background jobs
 idle  = "1h"    # waiting on you this long counts as idle
+hung  = "10m"   # a tool's processes with no CPU and no network; "0" turns it off
 
 [notify]
 on = ["stuck"]  # also: "needs-you", "your-turn", "done"
@@ -188,7 +189,7 @@ telegram_chat = ""    # your chat id
 [theme]
 name = "auto"         # auto, dark or light
 # colors = { stuck = "#ff5555", selection = "#44475a" }
-# roles: stuck need blocked turn working done idle accent dim fg selection badge-text
+# roles: stuck need blocked turn working done idle unknown accent dim fg selection badge-text
 
 [tools]
 disabled = []         # optional programs never to run, see Requirements
@@ -234,11 +235,13 @@ Run `kitten quick-access-terminal` once, then assign a shortcut to "Quick access
 - pi, Codex, opencode and Gemini do not keep their transcript open, so paneboard matches it by working directory and start time, sharing a directory's sessions among the panes running there. A session started after a second pane opened in the same directory counts as that pane's, and an agent started outside tmux in the same directory can be mistaken for a pane's.
 - Gemini CLI before the chat-recording releases (e.g. 0.1.x) writes no session file; paneboard then shows only the pane.
 - opencode 1.x databases are not read.
+- The hung check reads CPU time from `ps` in whole seconds, so a command that uses under a second in 10 minutes and holds no network connection counts as idle, e.g. `sleep 900` or `tail -f`.
 
 ## Troubleshooting
 
 - **No colors.** paneboard honors `NO_COLOR`. Agent shells often export `NO_COLOR=1`, and tmux may have inherited it if an agent started the server. Check with `tmux show-environment -g | grep NO_COLOR`.
 - **An agent is listed but has no details.** Run `paneboard doctor`: it counts detected panes and transcripts per agent. Transcripts are found through `lsof` and the agent's session directory, so the agent needs to have written at least one message.
+- **A session shows unknown.** The agent writes records paneboard doesn't recognize, usually after the agent was updated. `paneboard doctor` lists them with the agent's version; please open an issue with that output.
 
 ## License
 

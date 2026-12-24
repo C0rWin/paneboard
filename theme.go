@@ -12,12 +12,12 @@ type palette map[string]lipgloss.Color
 var palettes = map[string]palette{
 	"dark": {
 		"stuck": "#ff5555", "need": "#ffb86c", "blocked": "#ff79c6", "turn": "#8be9fd",
-		"working": "#50fa7b", "done": "#bd93f9", "idle": "#6272a4",
+		"working": "#50fa7b", "done": "#bd93f9", "idle": "#6272a4", "unknown": "#f1fa8c",
 		"accent": "#bd93f9", "dim": "#6272a4", "fg": "#f8f8f2", "selection": "#44475a", "badge-text": "#282a36",
 	},
 	"light": {
 		"stuck": "#c62828", "need": "#b85c00", "blocked": "#a3218a", "turn": "#00739e",
-		"working": "#2e7d32", "done": "#6a3fb5", "idle": "#6e7781",
+		"working": "#2e7d32", "done": "#6a3fb5", "idle": "#6e7781", "unknown": "#8a6d00",
 		"accent": "#6a3fb5", "dim": "#6e7781", "fg": "#1f2328", "selection": "#d8dee6", "badge-text": "#ffffff",
 	},
 }
@@ -65,7 +65,7 @@ func applyTheme(name string, overrides map[string]string) {
 	}
 	statusColor = map[Status]lipgloss.Color{
 		StStuck: p["stuck"], StNeed: p["need"], StBlocked: p["blocked"], StTurn: p["turn"],
-		StWorking: p["working"], StDone: p["done"], StIdle: p["idle"], StShell: p["idle"],
+		StWorking: p["working"], StDone: p["done"], StIdle: p["idle"], StShell: p["idle"], StUnknown: p["unknown"],
 	}
 	cDark, cSel, cFg, cAccent = p["badge-text"], p["selection"], p["fg"], p["accent"]
 	dimStyle = lipgloss.NewStyle().Foreground(p["dim"])

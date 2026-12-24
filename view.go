@@ -33,6 +33,8 @@ func groupOf(p *Pane) group {
 		return group{"need", "❓ NEEDS YOU", statusColor[StNeed]}
 	case StTurn:
 		return group{"turn", "💬 YOUR TURN", statusColor[StTurn]}
+	case StUnknown:
+		return group{"unknown", "?  UNKNOWN", statusColor[StUnknown]}
 	case StWorking:
 		return group{"working", "⠋  WORKING", statusColor[StWorking]}
 	case StDone:
@@ -145,7 +147,7 @@ func (m *model) header() string {
 	chips := []struct {
 		key string
 		st  Status
-	}{{"stuck", StStuck}, {"need", StNeed}, {"turn", StTurn}, {"working", StWorking}, {"done", StDone}}
+	}{{"stuck", StStuck}, {"need", StNeed}, {"turn", StTurn}, {"unknown", StUnknown}, {"working", StWorking}, {"done", StDone}}
 	for _, c := range chips {
 		if n[c.key] > 0 {
 			parts = append(parts, lipgloss.NewStyle().Foreground(statusColor[c.st]).Bold(true).
@@ -884,6 +886,13 @@ func sessionLines(s *Session, now time.Time) []string {
 	}
 	if t := tempoText(s, now); t != "" {
 		out = append(out, dimStyle.Render(t))
+	}
+	if len(s.Unknown) > 0 {
+		t := "unrecognized records: " + unknownTypes(s, maxUnknown)
+		if s.Version != "" {
+			t += " · version " + s.Version
+		}
+		out = append(out, lipgloss.NewStyle().Foreground(statusColor[StUnknown]).Render(t))
 	}
 	return out
 }

@@ -164,9 +164,10 @@ func TestOpencodeTailer(t *testing.T) {
 		Turns:      2,
 		Waited:     51 * time.Second,
 		Files:      []string{"beds.md"},
+		Version:    "2.5.1",
 	}
-	if got := tl.snapshot(); !reflect.DeepEqual(*got, want) {
-		t.Fatalf("working:\n got %+v\nwant %+v", *got, want)
+	if got := withoutDrift(*tl.snapshot()); !reflect.DeepEqual(got, want) {
+		t.Fatalf("working:\n got %+v\nwant %+v", got, want)
 	}
 
 	// Nothing changed on disk: no query, same state.
@@ -184,8 +185,8 @@ func TestOpencodeTailer(t *testing.T) {
 	want.TurnEnded, want.Pending, want.PendingAt = true, nil, time.Time{}
 	want.ErrStreak, want.Jobs, want.Cost = 0, nil, 0.5
 	want.JobsAt, want.LastEvent = ms(1798000120000), ms(1798000211100)
-	if got := tl.snapshot(); !reflect.DeepEqual(*got, want) {
-		t.Fatalf("answered:\n got %+v\nwant %+v", *got, want)
+	if got := withoutDrift(*tl.snapshot()); !reflect.DeepEqual(got, want) {
+		t.Fatalf("answered:\n got %+v\nwant %+v", got, want)
 	}
 
 	// A turn that failed before any reply: no busy/idle stamps, the idle marker ends it.

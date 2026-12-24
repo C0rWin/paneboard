@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- A new status, unknown: when a CLI update changes its transcript format and paneboard can no longer read most of it, the pane says so, naming the record types it didn't recognize and the CLI version, instead of showing a guessed "working" or "stuck". A transcript that can't be read at all does the same. `paneboard doctor` lists unrecognized records for bug reports.
+- A tool call that runs long is judged by its processes: one still using CPU (a slow build or test run) stays working past the `tool` limit; one with no CPU and no network connection for `[stuck] hung` (10 minutes) is stuck, typically a command waiting for input.
+
 ## 0.4.3
 
 - A pane opened next to another agent of the same kind in the same directory no longer shows its neighbor's transcript before it writes its own (pi, Codex, opencode, Gemini).

@@ -63,6 +63,19 @@ func doctor() error {
 				}
 			}
 			fmt.Printf("  %-7s %d pane(s), %d with a transcript\n", a.Name(), panes, withLog)
+			// What a bug report about a changed transcript format needs.
+			for _, p := range st.Panes {
+				if p.Agent != a.Name() || p.Sess == nil {
+					continue
+				}
+				if p.Sess.ReadErr != "" {
+					fmt.Printf("    %s: can't read the transcript: %s\n", p.Target, p.Sess.ReadErr)
+				}
+				if len(p.Sess.Unknown) > 0 {
+					fmt.Printf("    %s: unrecognized records %s (version %s)\n", p.Target,
+						unknownTypes(p.Sess, maxUnknown), firstNonEmpty(p.Sess.Version, "unknown"))
+				}
+			}
 		}
 	}
 

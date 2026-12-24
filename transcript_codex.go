@@ -346,18 +346,35 @@ func codexTopType(line []byte) string {
 	return string(rest[:j])
 }
 
+// codexKnown are the record types the parser reads or knowingly skips; a response_item
+// counts by its payload type, since that is where the conversation is.
+var codexKnown = map[string]bool{
+	"session_meta": true, "turn_context": true, "compacted": true, "event_msg": true,
+	"token_usage_record": true, "world_state": true, "inter_agent_communication_metadata": true,
+	"response_item/message": true, "response_item/reasoning": true,
+	"response_item/function_call": true, "response_item/function_call_output": true,
+	"response_item/custom_tool_call": true, "response_item/custom_tool_call_output": true,
+	"response_item/local_shell_call": true, "response_item/web_search_call": true,
+	"response_item/additional_tools": true, "response_item/agent_message": true,
+	"response_item/ghost_snapshot": true,
+}
+
 func (t *codexTailer) handle(line []byte, inWindow bool) {
 	ts := lineTime(line)
 	if !ts.IsZero() {
 		t.s.LastEvent = ts
 	}
 	typ := codexTopType(line)
+	if inWindow && typ != "response_item" {
+		t.s.note(typ, codexKnown[typ], 1)
+	}
 	switch typ {
 	case "session_meta":
 		if t.id == "" {
 			var m codexMeta
 			if json.Unmarshal(line, &m) == nil {
 				t.id, t.created = m.Payload.ID, m.Payload.Timestamp
+				t.s.Version = m.Payload.CLIVersion
 			}
 		}
 		return
@@ -387,6 +404,10 @@ func (t *codexTailer) handle(line []byte, inWindow bool) {
 		return
 	}
 	p := &l.Payload
+	if inWindow && typ == "response_item" {
+		key := typ + "/" + p.Type
+		t.s.note(key, codexKnown[key], 1)
+	}
 	if typ == "event_msg" {
 		switch p.Type {
 		case "task_started":

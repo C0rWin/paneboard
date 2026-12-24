@@ -53,7 +53,7 @@ func (t *claudeTailer) update() error {
 }
 
 var (
-	pfxClaudeMeta  = []byte(`{"type":"`)
+	pfxType        = []byte(`{"type":"`)
 	pfxClaudeCost  = []byte(`{"type":"cost-state"`)
 	pfxClaudeQueue = []byte(`{"type":"queue-operation","operation":"enqueue"`)
 	keyTaskNotice  = []byte(`<task-notification>`)
@@ -98,6 +98,18 @@ type claudeLine struct {
 	} `json:"origin"`
 	Message       claudeMessage   `json:"message"`
 	ToolUseResult json.RawMessage `json:"toolUseResult"`
+	Version       string          `json:"version"`
+}
+
+// claudeKnown are the conversation records the parser reads or knowingly skips. The
+// {"type":…} metadata lines change with every release and are not counted.
+var claudeKnown = map[string]bool{
+	"user": true, "assistant": true, "attachment": true,
+	"system/turn_duration": true, "system/compact_boundary": true, "system/stop_hook_summary": true,
+	"system/away_summary": true, "system/informational": true, "system/local_command": true,
+	"system/api_error": true, "system/bridge_status": true, "system/agents_killed": true,
+	"system/model_refusal_fallback": true, "system/model_refusal_no_fallback": true,
+	"system/scheduled_task_fire": true,
 }
 
 type claudeMessage struct {
@@ -133,7 +145,7 @@ func (t *claudeTailer) handle(line []byte, inWindow bool) {
 			}
 		}
 		return
-	case bytes.HasPrefix(line, pfxClaudeMeta):
+	case bytes.HasPrefix(line, pfxType):
 		return
 	case !inWindow && !claudeStatLine(line) && !containsAny(line, keysClaudePlan):
 		return
@@ -144,6 +156,16 @@ func (t *claudeTailer) handle(line []byte, inWindow bool) {
 	}
 	if !l.Timestamp.IsZero() {
 		t.s.LastEvent = l.Timestamp
+	}
+	if l.Version != "" {
+		t.s.Version = l.Version
+	}
+	if inWindow {
+		key := l.Type
+		if key == "system" {
+			key += "/" + l.Subtype
+		}
+		t.s.note(key, claudeKnown[key], 1)
 	}
 	switch l.Type {
 	case "user":

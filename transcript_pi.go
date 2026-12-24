@@ -99,12 +99,38 @@ type msgLine struct {
 	} `json:"message"`
 }
 
+// piKnown are the record types pi and omp write that the parser reads or knowingly skips; a
+// message counts by its role.
+var piKnown = map[string]bool{
+	"session": true, "model_change": true, "thinking_level_change": true, "compaction": true,
+	"custom": true, "custom_message": true, "model_usage": true, "title": true, "title_change": true,
+	"credential_pin": true, "ttsr_injection": true, "branch_summary": true, "label": true, "session_info": true,
+	"message/user": true, "message/assistant": true, "message/toolResult": true, "message/bashExecution": true,
+	"message/custom": true, "message/developer": true, "message/fileMention": true,
+	"message/branchSummary": true, "message/compactionSummary": true,
+}
+
+// piTopType is the record's type: pi and omp write it as the first key.
+func piTopType(line []byte) string {
+	rest, ok := bytes.CutPrefix(line, pfxType)
+	if !ok {
+		return ""
+	}
+	typ, _, _ := bytes.Cut(rest, []byte{'"'})
+	return string(typ)
+}
+
 func (t *piTailer) handle(line []byte, inWindow bool) {
 	ts := lineTime(line)
 	if !ts.IsZero() {
 		t.s.LastEvent = ts
 		if t.first.IsZero() {
 			t.first = ts
+		}
+	}
+	if inWindow {
+		if typ := piTopType(line); typ != "message" {
+			t.s.note(typ, piKnown[typ], 1)
 		}
 	}
 	// Cost is assistant message usage plus omp's model_usage lines (its background calls).
@@ -144,6 +170,10 @@ func (t *piTailer) handle(line []byte, inWindow bool) {
 		var m msgLine
 		if json.Unmarshal(line, &m) != nil {
 			return
+		}
+		if inWindow {
+			key := "message/" + m.Message.Role
+			t.s.note(key, piKnown[key], 1)
 		}
 		t.message(&m, ts, full)
 	}

@@ -45,9 +45,24 @@ type daemon struct {
 	marks    map[string]Status
 	git      *gitCache
 	hist     *history
+	cpu      map[int]cpuMark // agent pid → its pending tool call's CPU
 	started  bool
 	failures int
 }
+
+type cpuMark struct {
+	since time.Time // the tool call it belongs to
+	cpu   time.Duration
+	at    time.Time // when cpu last changed
+	net   bool
+	netAt time.Time // when net was last checked
+}
+
+// netCheckEvery spaces the lsof calls for a tool that has gone quiet.
+const netCheckEvery = time.Minute
+
+// hasNet is swapped in tests; it runs lsof.
+var hasNet = func(pids []int) bool { return len(netPIDs(pids)) > 0 }
 
 func runDaemon() error {
 	lock, err := os.OpenFile(filepath.Join(cacheDir(), "daemon.lock"), os.O_CREATE|os.O_RDWR, 0o600)
@@ -68,7 +83,8 @@ func runDaemon() error {
 	adapters = slices.DeleteFunc(adapters, func(a Adapter) bool { return !cfg.agentEnabled(a.Name()) })
 	exe, _ := os.Executable()
 	exeTime, cfgTime := modTime(exe), modTime(configPath())
-	d := &daemon{tails: map[string]Tailer{}, files: map[int]string{}, marks: map[string]Status{}, git: newGitCache(), hist: loadHistory(historyPath())}
+	d := &daemon{tails: map[string]Tailer{}, files: map[int]string{}, marks: map[string]Status{}, git: newGitCache(),
+		hist: loadHistory(historyPath()), cpu: map[int]cpuMark{}}
 	for {
 		if err := d.tick(time.Now()); err != nil {
 			log.Print(err)
@@ -206,11 +222,14 @@ func (d *daemon) tick(now time.Time) error {
 					t = ap.a.NewTailer(file)
 					d.tails[file] = t
 				}
-				if err := t.update(); err != nil {
-					log.Printf("%s: %v", file, err)
-				}
+				err := t.update()
 				p.Sess = t.snapshot()
+				if err != nil {
+					log.Printf("%s: %v", file, err)
+					p.Sess.ReadErr = err.Error()
+				}
 			}
+			p.Proc = d.toolProc(procs, ap.pid, p.Sess, now)
 			// Approval dialogs reach the transcript only after the answer; the screen shows them now.
 			sr, ok := ap.a.(screenReader)
 			if ok && p.TitleState != string(StateAttention) && (p.Sess == nil || len(p.Sess.Pending) > 0) {
@@ -277,6 +296,11 @@ func (d *daemon) tick(now time.Time) error {
 			delete(d.marks, id)
 		}
 	}
+	for pid := range d.cpu {
+		if !slices.Contains(pids, pid) {
+			delete(d.cpu, pid)
+		}
+	}
 	d.started = true
 	if err := d.hist.save(now); err != nil {
 		log.Printf("history: %v", err)
@@ -284,6 +308,30 @@ func (d *daemon) tick(now time.Time) error {
 	setOverlaps(panes)
 	sortPanes(panes)
 	return writeJSON(statePath(), State{Updated: now, Panes: panes})
+}
+
+// toolProc follows the CPU of a pending tool call's processes from tick to tick.
+func (d *daemon) toolProc(procs procTable, pid int, s *Session, now time.Time) *ToolProc {
+	var tp *ToolProc
+	if s != nil && len(s.Pending) > 0 && !s.PendingAt.IsZero() {
+		tp = procs.toolProc(pid, s.PendingAt)
+	}
+	if tp == nil {
+		delete(d.cpu, pid)
+		return nil
+	}
+	// A process that exits takes its CPU out of the sum; that is a change too.
+	m, ok := d.cpu[pid]
+	if !ok || !m.since.Equal(s.PendingAt) || m.cpu != tp.CPU {
+		m = cpuMark{since: s.PendingAt, cpu: tp.CPU, at: now}
+	}
+	// Waiting on a server (CI, a download) uses no CPU either; only a quiet tool is worth an lsof.
+	if hung := cfg.Stuck.Hung.Duration; hung > 0 && now.Sub(m.at) > hung && now.Sub(m.netAt) > netCheckEvery {
+		m.net, m.netAt = hasNet(tp.pids), now
+	}
+	d.cpu[pid] = m
+	tp.CPUAt, tp.Net = m.at, m.net
+	return tp
 }
 
 // setOverlaps marks agent panes of one repository (worktrees included) that edited the same

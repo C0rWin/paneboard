@@ -64,6 +64,15 @@ func classifyAgent(p *Pane, now time.Time) (Status, string) {
 			state = StateIdle
 		}
 	}
+	// A title asking for you is still right; anything read from a transcript we can't parse is not.
+	if s != nil && state != StateAttention {
+		if s.ReadErr != "" {
+			return StUnknown, "can't read the transcript: " + s.ReadErr
+		}
+		if s.unreadable() {
+			return StUnknown, unreadableReason(p)
+		}
+	}
 	if state == StateUnknown {
 		// Nothing but pane output to go on.
 		quiet := now.Sub(p.Activity)
@@ -92,8 +101,20 @@ func classifyAgent(p *Pane, now time.Time) (Status, string) {
 		}
 		if len(s.Pending) > 0 {
 			limit := cfg.Stuck.Tool.Duration
-			if slices.ContainsFunc(s.Pending, isWaitTool) {
+			wait := slices.ContainsFunc(s.Pending, isWaitTool)
+			if wait {
 				limit = cfg.Stuck.Wait.Duration
+			}
+			// The tool's own processes tell a slow build (CPU still growing) from a hung one, such
+			// as a prompt waiting for input: no CPU and no connection to wait on.
+			if pr, hung := p.Proc, cfg.Stuck.Hung.Duration; pr != nil && !wait && hung > 0 {
+				idle := now.Sub(pr.CPUAt)
+				if idle > hung && quiet > hung && !pr.Net {
+					return StStuck, fmt.Sprintf("%s idle, no CPU for %s · %s", pr.Cmd, ago(idle), s.Action)
+				}
+				if idle <= hung && quiet > limit {
+					return StWorking, fmt.Sprintf("%s · %s busy for %s", s.Action, pr.Cmd, ago(quiet))
+				}
 			}
 			if quiet > limit {
 				return StStuck, "no events for " + ago(quiet) + " · " + s.Action
@@ -160,6 +181,26 @@ func firstLine(text string) string {
 		}
 	}
 	return ""
+}
+
+// unreadableReason names the record types most to blame and the CLI version that wrote them.
+func unreadableReason(p *Pane) string {
+	r := "unrecognized transcript: " + unknownTypes(p.Sess, 2)
+	if v := p.Sess.Version; v != "" {
+		r += " · " + p.Agent + " " + v
+	}
+	return r
+}
+
+// unknownTypes is `"model_turn" ×12, "x" ×3`: the n most frequent unread record types.
+func unknownTypes(s *Session, n int) string {
+	u := slices.Clone(s.Unknown)
+	slices.SortStableFunc(u, func(a, b Unknown) int { return b.Count - a.Count })
+	parts := make([]string, 0, n)
+	for _, x := range u[:min(len(u), n)] {
+		parts = append(parts, fmt.Sprintf("%q ×%d", x.Type, x.Count))
+	}
+	return strings.Join(parts, ", ")
 }
 
 func ago(d time.Duration) string {
