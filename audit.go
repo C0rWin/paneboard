@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 )
 
@@ -30,8 +30,10 @@ func actionsPath() string {
 	return filepath.Join(dir, "paneboard", "actions.jsonl")
 }
 
-func recordAction(a action) error {
-	path := actionsPath()
+func recordAction(a action) error { return appendJSONL(actionsPath(), a) }
+
+// appendJSONL adds v as one line to a file only you can read.
+func appendJSONL(path string, v any) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -39,39 +41,47 @@ func recordAction(a action) error {
 	if err != nil {
 		return err
 	}
-	b, err := json.Marshal(a)
+	b, err := json.Marshal(v)
 	if err == nil {
 		_, err = f.Write(append(b, '\n'))
 	}
 	return errors.Join(err, f.Close())
 }
 
-// printActions shows the last n recorded actions, oldest first.
-func printActions(n int) error {
-	f, err := os.Open(actionsPath())
-	if os.IsNotExist(err) {
-		fmt.Println("nothing sent from the dashboard yet")
-		return nil
+// readJSONL decodes one T per line, skipping lines that don't parse; a missing file is empty.
+func readJSONL[T any](path string) ([]T, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer f.Close()
-	var all []action
+	var all []T
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64<<10), 4<<20)
 	for sc.Scan() {
-		var a action
-		if json.Unmarshal(sc.Bytes(), &a) == nil {
-			all = append(all, a)
+		var v T
+		if json.Unmarshal(sc.Bytes(), &v) == nil {
+			all = append(all, v)
 		}
 	}
-	if err := sc.Err(); err != nil {
+	return all, sc.Err()
+}
+
+// printActions shows the last n recorded actions, oldest first.
+func printActions(n int) error {
+	all, err := readJSONL[action](actionsPath())
+	if err != nil {
 		return err
 	}
+	if len(all) == 0 {
+		fmt.Println("nothing sent from the dashboard yet")
+		return nil
+	}
 	for _, a := range all[max(len(all)-n, 0):] {
-		text := strings.Join(strings.Fields(a.Text), " ")
-		fmt.Printf("%s  %-7s %-12s %-7s %s\n", a.Time.Local().Format("2006-01-02 15:04"), a.Kind, a.Target, a.Agent, clip(text, 100))
+		fmt.Printf("%s  %-7s %-12s %-7s %s\n", a.Time.Local().Format("2006-01-02 15:04"), a.Kind, a.Target, a.Agent, clip(oneLine(a.Text), 100))
 	}
 	return nil
 }

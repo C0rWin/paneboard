@@ -45,7 +45,8 @@ type daemon struct {
 	marks    map[string]Status
 	git      *gitCache
 	hist     *history
-	cpu      map[int]cpuMark // agent pid → its pending tool call's CPU
+	cpu      map[int]cpuMark   // agent pid → its pending tool call's CPU
+	asked    map[string]string // pane → the question it is asking, already logged
 	started  bool
 	failures int
 }
@@ -84,7 +85,7 @@ func runDaemon() error {
 	exe, _ := os.Executable()
 	exeTime, cfgTime := modTime(exe), modTime(configPath())
 	d := &daemon{tails: map[string]Tailer{}, files: map[int]string{}, marks: map[string]Status{}, git: newGitCache(),
-		hist: loadHistory(historyPath()), cpu: map[int]cpuMark{}}
+		hist: loadHistory(historyPath()), cpu: map[int]cpuMark{}, asked: map[string]string{}}
 	for {
 		if err := d.tick(time.Now()); err != nil {
 			log.Print(err)
@@ -266,6 +267,7 @@ func (d *daemon) tick(now time.Time) error {
 		}
 		p.Status, p.Reason = classify(&p, now)
 		d.hist.observe(&p, now)
+		d.noteQuestion(&p, now)
 		if at, ok := acks[p.ID]; ok && !lastChange(&p).After(time.UnixMilli(at)) {
 			p.Acked = true
 		}
@@ -294,6 +296,7 @@ func (d *daemon) tick(now time.Time) error {
 	for id := range d.marks {
 		if !hasPane(panes, id) {
 			delete(d.marks, id)
+			delete(d.asked, id)
 		}
 	}
 	for pid := range d.cpu {

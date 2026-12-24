@@ -28,7 +28,16 @@ func runReport(arg string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Print(report(readRecords(historyPath()), days, time.Now()))
+	qs, err := readJSONL[question](questionsPath())
+	if err != nil {
+		return err
+	}
+	acts, err := readJSONL[action](actionsPath())
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	fmt.Print(report(readRecords(historyPath()), days, now), repeatedQuestions(qs, acts, days, now))
 	return nil
 }
 

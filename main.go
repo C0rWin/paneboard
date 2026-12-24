@@ -19,7 +19,8 @@ const usage = `usage: paneboard <command>
   install-tmux  print the tmux.conf lines
   log [N]       show the last N replies and approvals sent from the dashboard
   report [day|week|<N>d]
-                sessions, cost, tokens, time waiting on you and stuck count, by agent and repo
+                sessions, cost, tokens, time waiting on you and stuck count, by agent and repo,
+                and the questions agents asked more than once
   version       print the version`
 
 // extraPath covers GUI launches (e.g. a kitty quick-access window) that get launchd's bare PATH.
