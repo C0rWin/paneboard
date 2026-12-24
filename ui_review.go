@@ -36,7 +36,7 @@ func (m *model) toggleDiff() tea.Cmd {
 		m.note = "no git repository at " + shortPath(p.Path)
 		return nil
 	}
-	m.diff, m.diffTop = diffMsg{id: p.ID}, 0
+	m.diff, m.diffTop, m.screenFull = diffMsg{id: p.ID}, 0, false
 	be, pane := m.be, *p
 	return func() tea.Msg {
 		text, err := be.diff(pane)

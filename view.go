@@ -271,6 +271,9 @@ func (m *model) footer() string {
 	if m.diff.id != "" {
 		return keys("ctrl+u ctrl+d", "scroll diff", "d esc", "close diff", "↑↓", "select", "enter", "open")
 	}
+	if m.screenFull {
+		return keys("ctrl+u ctrl+d", "scroll screen", "s esc", "back to details", "↑↓", "select", "enter", "open")
+	}
 	if n := len(m.marked); n > 0 {
 		return keys("space", "mark", "r", fmt.Sprintf("reply to %d marked", n), "esc", "clear marks", "↑↓", "select", "?", "help")
 	}
@@ -278,7 +281,7 @@ func (m *model) footer() string {
 	if !m.agentsOnly {
 		scope = "agents only"
 	}
-	return keys("↑↓", "select", "enter", "open", "r", "reply", "d", "diff", "R", "review", "n", "next waiting", "/", "filter", "f", "search", "a", "seen", "z", "snooze", "tab", scope, "?", "help", "q", "quit")
+	return keys("↑↓", "select", "enter", "open", "r", "reply", "d", "diff", "s", "screen", "R", "review", "n", "next waiting", "/", "filter", "f", "search", "a", "seen", "z", "snooze", "tab", scope, "?", "help", "q", "quit")
 }
 
 // ── list ────────────────────────────────────────────────────────────────────
@@ -525,7 +528,31 @@ func todoWindow(s *Session, limit int) []Task {
 	return nil
 }
 
+// screenMinRows is the least the screen preview keeps when the sections above it are long.
+const screenMinRows = 8
+
+// sectionLimits caps the session sections above the screen preview; todos < 0 drops PROGRESS.
+type sectionLimits struct{ session, request, todos, reply, files int }
+
+// fullSections is what the sections show when there is room.
+var fullSections = sectionLimits{session: 3, request: 3, todos: 5, reply: 6, files: 8}
+
+// sectionTrims shrink the sections in turn, least useful first, until the screen fits under them.
+// The agent's reply keeps a line to the end: it is what the screen alone doesn't say.
+var sectionTrims = []func(*sectionLimits){
+	func(l *sectionLimits) { l.files = 3 },
+	func(l *sectionLimits) { l.reply = 3 },
+	func(l *sectionLimits) { l.todos = 2 },
+	func(l *sectionLimits) { l.files = 0 },
+	func(l *sectionLimits) { l.todos = 0 },
+	func(l *sectionLimits) { l.session = 1 },
+	func(l *sectionLimits) { l.request = 1 },
+	func(l *sectionLimits) { l.todos = -1 },
+	func(l *sectionLimits) { l.reply = 1 },
+}
+
 func (m *model) detailLines(w, h int) []string {
+	m.screenRows = 0
 	p := m.selected()
 	if p == nil {
 		return nil
@@ -593,19 +620,26 @@ func (m *model) detailLines(w, h int) []string {
 	if m.diff.id == p.ID && !composing {
 		return append(out, m.diffBox(p, w, h-len(out))...)
 	}
+	if m.screenFull && !composing {
+		return append(out, m.screenBox(p, w, h-len(out))...)
+	}
 
-	if s := p.Sess; s != nil {
+	sections := func(lim sectionLimits) {
+		s := p.Sess
+		if s == nil {
+			return
+		}
 		if lines := sessionLines(s, now); len(lines) > 0 {
 			section("SESSION")
-			for _, l := range lines {
+			for _, l := range lines[:min(len(lines), lim.session)] {
 				add("  " + ansi.Truncate(l, inner, "…"))
 			}
 		}
 		if s.Goal != "" {
 			section("REQUEST")
-			text(plain(s.Goal), 3, lipgloss.NewStyle().Foreground(cFg))
+			text(plain(s.Goal), lim.request, lipgloss.NewStyle().Foreground(cFg))
 		}
-		if done, total, phase, _ := s.Progress(); total > 0 {
+		if done, total, phase, _ := s.Progress(); total > 0 && lim.todos >= 0 {
 			section("PROGRESS")
 			bar := miniBar(done, total, min(24, inner/3))
 			label := fmt.Sprintf(" %d/%d", done, total)
@@ -613,7 +647,7 @@ func (m *model) detailLines(w, h int) []string {
 				label += " · " + phase
 			}
 			add("  " + bar + titleStyle.Render(label))
-			for _, t := range todoWindow(s, 5) {
+			for _, t := range todoWindow(s, lim.todos) {
 				switch t.Status {
 				case "completed":
 					add("  " + lipgloss.NewStyle().Foreground(statusColor[StWorking]).Render("✓ ") + dimStyle.Render(ansi.Truncate(t.Content, inner-2, "…")))
@@ -654,30 +688,51 @@ func (m *model) detailLines(w, h int) []string {
 		} else if s.LastText != "" && !s.LastTextAt.Before(s.GoalAt) {
 			section("AGENT REPLY")
 			// While composing, the agent's message is what you answer: give it the space.
-			limit := 6
+			limit := lim.reply
 			if composing {
 				limit = max(h-len(out)-m.ta.Height()-6, 6)
 			}
 			text(plain(s.LastText), limit, lipgloss.NewStyle())
 		}
-		if len(s.Files) > 0 && !composing {
+		if len(s.Files) > 0 && lim.files > 0 && !composing {
 			section(fmt.Sprintf("FILES  %d", len(s.Files)))
-			for _, f := range filesList(s.Files, p.Path, 8) {
+			for _, f := range filesList(s.Files, p.Path, lim.files) {
 				add("  " + dimStyle.Render(ansi.Truncate(f, inner, "…")))
 			}
 		}
 	}
+	sections(fullSections)
 	if composing {
 		// The sections above give way so the composer is never cut off at the bottom.
 		c := m.composer(w)
 		return append(out[:min(len(out), max(h-len(c), header))], c...)
 	}
-
-	room := h - len(out) - 3
-	if room < 3 || m.preview.id != p.ID {
+	if m.preview.id != p.ID {
 		return out
 	}
-	add("")
+
+	// The screen keeps its rows: the sections give way instead of pushing it off the pane.
+	budget := h - 3 - min(max(screenMinRows, h/3), len(m.preview.lines))
+	lim := fullSections
+	for _, trim := range sectionTrims {
+		if len(out) <= budget {
+			break
+		}
+		trim(&lim)
+		out = out[:header]
+		sections(lim)
+	}
+	out = out[:min(len(out), max(budget, header))]
+	return append(out, m.screenBox(p, w, h-len(out))...)
+}
+
+// screenBox shows the end of the pane's screen, or m.scroll lines further back, in h rows.
+func (m *model) screenBox(p *Pane, w, h int) []string {
+	room := h - 3 // the blank line and the box borders
+	if room < 3 || m.preview.id != p.ID {
+		return nil
+	}
+	m.screenRows = room
 	lines := m.preview.lines
 	end := max(len(lines)-m.scroll, min(room, len(lines)))
 	lines = lines[max(end-room, 0):end]
@@ -688,7 +743,7 @@ func (m *model) detailLines(w, h int) []string {
 	if m.mode == modeReply {
 		boxTitle = map[replyKind]string{replyApproval: "approval in " + p.Target, replyForm: "question in " + p.Target}[m.reply.kind]
 	}
-	return append(out, box(boxTitle, lines, w)...)
+	return append([]string{""}, box(boxTitle, lines, w)...)
 }
 
 // diffBox shows the selected pane's diff where the screen preview usually is.
@@ -1124,13 +1179,14 @@ var helpRows = [][2]string{
 	{"r", "reply: write to the agent, approve, or open its question"},
 	{"space", "mark sessions; r then sends one reply to all marked (esc clears)"},
 	{"d", "diff of the session's changes in the preview (d or esc closes)"},
+	{"s", "the screen preview over the whole detail pane (s or esc goes back)"},
 	{"R", "review the session's changes in tuicr; comments go to the composer"},
 	{"n", "jump to the next session waiting on you"},
 	{"a", "mark seen: quiet a waiting session until it changes"},
 	{"z", "snooze a session for a while (z again wakes it)"},
 	{"/", "filter by anything: task, request, reply, path, status"},
 	{"f", "search the scrollback of every pane"},
-	{"ctrl+u ctrl+d", "scroll the screen preview or diff (or wheel over it)"},
+	{"ctrl+u ctrl+d", "scroll the screen preview by half its height, or the diff (or wheel)"},
 	{"tab", "show or hide plain shell panes"},
 	{"q esc", "quit"},
 	{"", ""},

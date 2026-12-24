@@ -29,7 +29,7 @@ It needs no setup inside the agents: no hooks, no plugins, no wrapper you have t
 - **Reply from the dashboard**: `r` opens a composer next to the agent's message. A draft you had already typed in the pane gets replaced rather than appended to, multi-line text arrives intact, and after sending you move to the next session that waits on you. Pending tool approvals can be accepted with `y`. Everything sent this way is logged; `paneboard log` shows it.
 - **Search every pane**: `f` greps the scrollback of all panes and jumps to the match in copy mode.
 - **Snooze**: `z` mutes a session for half an hour, or however long you say.
-- **A live preview** of the selected pane, scrollable into history.
+- **A live preview** of the selected pane, scrollable into history. It keeps at least a third of the detail pane, and `s` gives it the whole pane.
 - **A status-line counter** (`⚠1 ❓3 ⠋5`), desktop notifications, and optional push to your phone through ntfy or Telegram.
 - **Dark and light themes**, picked from your terminal's background, with every color overridable.
 
@@ -148,10 +148,11 @@ The feature then says why it is off (`R` shows "review is off: tuicr is disabled
 | `a` | mark seen: mute a waiting session until it changes |
 | `z` | snooze a session (`30m`, `2h`, minutes); `z` again wakes it |
 | `d` | the session's diff since it started; `d` or `esc` closes it |
+| `s` | the pane preview over the whole detail pane, to follow what the agent prints; `s` or `esc` goes back |
 | `R` | review the session's changes in [tuicr](https://tuicr.dev/) (needs `git` and `tuicr`); your comments open in the reply composer for the agent, a long review goes to a file the agent reads. A session that edited several repositories or worktrees asks which one first; later rounds offer only what is new |
 | `/` | filter by task, request, reply, path or status |
 | `f` | search the scrollback of every pane |
-| `ctrl+u` `ctrl+d` | scroll the pane preview |
+| `ctrl+u` `ctrl+d` | scroll the pane preview by half its height |
 | `tab` | show or hide plain shell panes |
 | `?` | help |
 

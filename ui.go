@@ -62,6 +62,8 @@ type model struct {
 	jumpQuery  string
 	lineOwner  []int // list line on screen → view index, from the last render
 	scroll     int   // preview lines scrolled back into history
+	screenFull bool  // s: the screen preview fills the detail pane
+	screenRows int   // rows of the screen preview at the last render, what ctrl+u/ctrl+d page by
 	help       bool
 	ta         textarea.Model
 	reply      replyCtx
@@ -263,6 +265,14 @@ func (m *model) previewCmd() tea.Cmd {
 	return nil
 }
 
+// page is how far ctrl+u/ctrl+d move: half the screen preview, or half the window for the diff.
+func (m *model) page() int {
+	if m.diff.id == "" && m.screenRows > 0 {
+		return max(m.screenRows/2, 1)
+	}
+	return max(m.h/2, 1)
+}
+
 // scrollPreview moves the screen preview into scrollback; d > 0 goes back in history.
 func (m *model) scrollPreview(d int) tea.Cmd {
 	if m.diff.id != "" {
@@ -360,6 +370,10 @@ func (m *model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.diff = diffMsg{}
 			return m, nil
 		}
+		if m.screenFull {
+			m.screenFull = false
+			return m, nil
+		}
 		if len(m.marked) > 0 {
 			clear(m.marked)
 			return m, nil
@@ -400,6 +414,9 @@ func (m *model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.startReply()
 	case "d":
 		return m, m.toggleDiff()
+	case "s":
+		m.screenFull, m.diff = !m.screenFull, diffMsg{}
+		return m, nil
 	case "R":
 		return m, m.startReview()
 	case "n":
@@ -427,9 +444,9 @@ func (m *model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.help = true
 		return m, nil
 	case "ctrl+u", "shift+up":
-		return m, m.scrollPreview(max(m.h/2, 1))
+		return m, m.scrollPreview(m.page())
 	case "ctrl+d", "shift+down":
-		return m, m.scrollPreview(-max(m.h/2, 1))
+		return m, m.scrollPreview(-m.page())
 	default:
 		return m, nil
 	}
