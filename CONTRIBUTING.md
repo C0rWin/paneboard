@@ -44,6 +44,6 @@ An agent is one adapter file plus a transcript reader. Start from the closest ex
 
 ## Pull requests
 
-- `gofmt`, `go vet` and `go test -race ./...` must pass; CI runs them on Linux and macOS.
+- `gofmt`, `go vet`, `golangci-lint run` and `go test -race ./...` must pass; CI runs them on Linux (lint on Linux only) and the tests on macOS too.
 - Keep comments short and about why, not what.
 - One topic per pull request. Describe what changed for the user, not how you got there.

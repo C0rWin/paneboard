@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -93,8 +94,11 @@ func codexZstdBytes(t *testing.T, data []byte) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer enc.Close()
-	return enc.EncodeAll(data, nil)
+	out := enc.EncodeAll(data, nil)
+	if err := enc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 func writeCodexRollout(t *testing.T, r codexRollout) {
@@ -215,7 +219,11 @@ func codexReplay(t *testing.T, fixture string, stops []int, check func(stop int,
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	t.Cleanup(func() {
+		if err := f.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	done := 0
 	for _, stop := range stops {
 		chunk := bytes.Join(lines[done:stop], nil)
@@ -292,7 +300,7 @@ func TestCodexTailer(t *testing.T) {
 // Usage comes from each request's last_token_usage with cached input split off; repeated
 // totals add nothing, and a prompt recorded as both event and item counts once.
 func TestCodexSessionStats(t *testing.T) {
-	at := func(min, sec, ms int) time.Time { return time.Date(2026, 12, 23, 10, min, sec, ms*1e6, time.UTC) }
+	at := func(m, sec, ms int) time.Time { return time.Date(2026, 12, 23, 10, m, sec, ms*1e6, time.UTC) }
 	limitsEqual := func(a, b []Limit) bool {
 		return slices.EqualFunc(a, b, func(x, y Limit) bool { return x.Name == y.Name && x.Used == y.Used && x.Resets.Equal(y.Resets) })
 	}
@@ -463,8 +471,7 @@ func TestCodexJobs(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = f.WriteString(`{"timestamp":"2026-12-23T09:02:00.000Z","ordinal":4,"type":"event_msg","payload":{"type":"task_complete","turn_id":"s1"}}` + "\n")
-	f.Close()
-	if err != nil {
+	if err = errors.Join(err, f.Close()); err != nil {
 		t.Fatal(err)
 	}
 	late := strings.NewReplacer("cccc", "eeee", "lint_fix", "late_check", `"timestamp":"2026-12-23T09:00:10.000Z","cwd"`, `"timestamp":"2026-12-23T09:00:50.000Z","cwd"`).Replace(codexFixture(t, "sub-done.jsonl"))
@@ -506,7 +513,11 @@ func TestCodexTailerRestartsOnShrink(t *testing.T) {
 	if err := tl.update(); err != nil {
 		t.Fatal(err)
 	}
-	head := data[:bytes.Index(data, []byte(`"ordinal":7`))]
+	cut := bytes.Index(data, []byte(`"ordinal":7`))
+	if cut < 0 {
+		t.Fatal("fixture has no ordinal 7")
+	}
+	head := data[:cut]
 	head = head[:bytes.LastIndexByte(head, '\n')+1]
 	if err := os.WriteFile(path, head, 0o644); err != nil {
 		t.Fatal(err)

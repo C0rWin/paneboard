@@ -61,8 +61,8 @@ func (claudeAdapter) Transcript(_ []string, cwd string, started time.Time) strin
 		// Registered but nothing written yet: a newer file in the folder belongs to another process.
 		return ""
 	}
-	if real, err := filepath.EvalSymlinks(cwd); err == nil {
-		cwd = real
+	if resolved, err := filepath.EvalSymlinks(cwd); err == nil {
+		cwd = resolved
 	}
 	dir := claudeProjectDir(cwd)
 	if len(dir) > claudeDirMax {

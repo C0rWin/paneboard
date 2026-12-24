@@ -56,7 +56,7 @@ func send(build func(ctx context.Context) (*http.Request, error)) {
 		log.Printf("push %s: %v", req.URL.Host, err)
 		return
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		log.Printf("push %s: %s", req.URL.Host, resp.Status)
 	}

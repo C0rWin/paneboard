@@ -88,8 +88,8 @@ func geminiRoot() string {
 // its owner in .project_root, and older releases used the path's sha256 instead.
 func geminiProjectDir(root, cwd string) string {
 	paths := []string{filepath.Clean(cwd)}
-	if real, err := filepath.EvalSymlinks(cwd); err == nil && real != paths[0] {
-		paths = append([]string{real}, paths...)
+	if resolved, err := filepath.EvalSymlinks(cwd); err == nil && resolved != paths[0] {
+		paths = append([]string{resolved}, paths...)
 	}
 	tmp := filepath.Join(root, "tmp")
 	isDir := func(p string) bool {

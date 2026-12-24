@@ -64,7 +64,7 @@ func joinDiff(base, stat, patch string, untracked []string) string {
 		b.WriteString(stat + "\n")
 	}
 	if len(untracked) > 0 {
-		b.WriteString(fmt.Sprintf("untracked: %s\n", strings.Join(untracked, ", ")))
+		fmt.Fprintf(&b, "untracked: %s\n", strings.Join(untracked, ", "))
 	}
 	if patch != "" {
 		b.WriteString("\n" + patch)

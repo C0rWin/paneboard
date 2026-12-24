@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -38,13 +39,11 @@ func recordAction(a action) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
 	b, err := json.Marshal(a)
-	if err != nil {
-		return err
+	if err == nil {
+		_, err = f.Write(append(b, '\n'))
 	}
-	_, err = f.Write(append(b, '\n'))
-	return err
+	return errors.Join(err, f.Close())
 }
 
 // printActions shows the last n recorded actions, oldest first.

@@ -30,7 +30,7 @@ func cacheDir() string {
 	if d == "" {
 		d = filepath.Join(os.Getenv("HOME"), ".cache", "paneboard")
 	}
-	_ = os.MkdirAll(d, 0o755)
+	_ = os.MkdirAll(d, 0o700)
 	return d
 }
 
@@ -50,7 +50,7 @@ type daemon struct {
 }
 
 func runDaemon() error {
-	lock, err := os.OpenFile(filepath.Join(cacheDir(), "daemon.lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	lock, err := os.OpenFile(filepath.Join(cacheDir(), "daemon.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}
@@ -339,7 +339,7 @@ func writeJSON(path string, v any) error {
 		return err
 	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
@@ -423,7 +423,7 @@ func ensureDaemon() {
 	if err != nil {
 		return
 	}
-	logf, err := os.OpenFile(filepath.Join(cacheDir(), "daemon.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	logf, err := os.OpenFile(filepath.Join(cacheDir(), "daemon.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return
 	}

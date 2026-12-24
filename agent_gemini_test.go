@@ -131,16 +131,16 @@ func TestGeminiTranscriptSymlinkedCwd(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("GEMINI_CLI_HOME", "")
-	real, err := filepath.EvalSymlinks(t.TempDir())
+	resolved, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(t.TempDir(), "link")
-	if err := os.Symlink(real, link); err != nil {
+	if err := os.Symlink(resolved, link); err != nil {
 		t.Fatal(err)
 	}
 	root := filepath.Join(home, ".gemini")
-	geminiWriteFile(t, filepath.Join(root, "projects.json"), `{"projects":{"`+real+`":"proj"}}`, started)
+	geminiWriteFile(t, filepath.Join(root, "projects.json"), `{"projects":{"`+resolved+`":"proj"}}`, started)
 	want := filepath.Join(root, "tmp", "proj", "chats", "session-2026-12-23T07-00-99999999.jsonl")
 	geminiWriteFile(t, want, "{}\n", time.Now())
 	if got := (geminiAdapter{}).Transcript(nil, link, started); got != want {

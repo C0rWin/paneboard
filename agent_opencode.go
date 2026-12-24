@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -87,8 +88,8 @@ func (opencodeAdapter) Transcript(_ []string, cwd string, started time.Time) str
 		return ""
 	}
 	dirs := sqlQuote(cwd)
-	if real, err := filepath.EvalSymlinks(cwd); err == nil && real != cwd {
-		dirs += "," + sqlQuote(real)
+	if resolved, err := filepath.EvalSymlinks(cwd); err == nil && resolved != cwd {
+		dirs += "," + sqlQuote(resolved)
 	}
 	var since int64
 	if !started.IsZero() {
@@ -124,7 +125,7 @@ func sqliteJSON(db, query string, v any) error {
 	defer cancel()
 	out, err := exec.CommandContext(ctx, bin, "-readonly", "-json", db, query).Output()
 	if err != nil {
-		if ee, ok := err.(*exec.ExitError); ok {
+		if ee := (*exec.ExitError)(nil); errors.As(err, &ee) {
 			return fmt.Errorf("sqlite3: %s", bytes.TrimSpace(ee.Stderr))
 		}
 		return err

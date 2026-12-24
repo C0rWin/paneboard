@@ -134,7 +134,7 @@ VALUES ('%s', 'prj', %s, 'slug', '%s', '2.5.1', %d, %d, %s);`, id, parent, dir, 
 func TestOpencodeTailer(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "opencode.db")
 	sqliteExec(t, db, opencodeFixture(t, "schema.sql"), opencodeFixture(t, "session.sql"))
-	ms := func(v int64) time.Time { return time.UnixMilli(v) }
+	ms := time.UnixMilli
 
 	tl := newOpencodeTailer(db + "#ses_garden")
 	if err := tl.update(); err != nil {
@@ -206,7 +206,7 @@ func TestOpencodeTailerCompaction(t *testing.T) {
 	stages := strings.Split(opencodeFixture(t, "compacted.sql"), "\n-- next\n")
 	sqliteExec(t, db, opencodeFixture(t, "schema.sql"), stages[0])
 	tl := newOpencodeTailer(db + "#ses_tidy")
-	ms := func(v int64) time.Time { return time.UnixMilli(v) }
+	ms := time.UnixMilli
 	type view struct {
 		Model       string
 		Context     int64

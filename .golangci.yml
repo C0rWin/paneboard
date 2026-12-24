@@ -1,0 +1,33 @@
+---
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - errorlint
+    - gocritic
+    - gosec
+    - misspell
+    - revive
+    - unconvert
+  settings:
+    errcheck:
+      # Deferred Close on files opened for reading; writers check Close.
+      exclude-functions:
+        - (*os.File).Close
+    gosec:
+      excludes:
+        # paneboard reads agent transcripts and git metadata at paths it finds
+        # on this machine, runs tmux, git, gh, sqlite3 and tuicr with argv,
+        # never a shell, and re-execs its own binary after an upgrade; none of
+        # the input comes from the network.
+        - G204
+        - G304
+        - G702
+        - G703
+  exclusions:
+    rules:
+      # Tests write fixtures to t.TempDir() with ordinary permissions.
+      - path: _test\.go
+        linters: [gosec]

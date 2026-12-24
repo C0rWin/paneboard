@@ -110,8 +110,8 @@ func (c *gitCache) toplevel(dir string, now time.Time) rootEntry {
 	for d := dir; ; {
 		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
 			// Same spelling as git's own --show-toplevel, e.g. /private/tmp for /tmp.
-			if real, err := filepath.EvalSymlinks(d); err == nil {
-				d = real
+			if resolved, err := filepath.EvalSymlinks(d); err == nil {
+				d = resolved
 			}
 			gitdir, common := gitDirs(d)
 			e.top, e.common, e.branch = d, common, headBranch(gitdir)
@@ -153,8 +153,8 @@ func gitDirs(top string) (gitdir, common string) {
 	if !filepath.IsAbs(common) {
 		common = filepath.Join(gitdir, common)
 	}
-	if real, err := filepath.EvalSymlinks(common); err == nil {
-		return gitdir, real
+	if resolved, err := filepath.EvalSymlinks(common); err == nil {
+		return gitdir, resolved
 	}
 	return gitdir, filepath.Clean(common)
 }
@@ -214,7 +214,7 @@ func runCmd(dir, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
 	out, err := cmd.Output()
-	if ee, ok := err.(*exec.ExitError); ok && len(ee.Stderr) > 0 {
+	if ee := (*exec.ExitError)(nil); errors.As(err, &ee) && len(ee.Stderr) > 0 {
 		return out, fmt.Errorf("%s: %w: %s", name, err, strings.TrimSpace(string(ee.Stderr)))
 	}
 	return out, err

@@ -18,15 +18,15 @@ func TestPushSendsToNtfyAndTelegram(t *testing.T) {
 	got := map[string]string{}
 	var wg sync.WaitGroup
 	wg.Add(2)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		defer wg.Done()
 		b, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		defer mu.Unlock()
-		switch {
-		case r.URL.Path == "/agents":
+		switch r.URL.Path {
+		case "/agents":
 			got["ntfy"] = r.Header.Get("Title") + "|" + string(b)
-		case r.URL.Path == "/botSECRET/sendMessage":
+		case "/botSECRET/sendMessage":
 			form, _ := url.ParseQuery(string(b))
 			got["telegram"] = form.Get("chat_id") + "|" + form.Get("text")
 		default:
@@ -98,7 +98,9 @@ func captureStdout(t *testing.T, f func()) string {
 	os.Stdout = w
 	f()
 	os.Stdout = old
-	w.Close()
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
 	b, _ := io.ReadAll(r)
 	return string(b)
 }

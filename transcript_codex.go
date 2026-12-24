@@ -203,7 +203,8 @@ func (t *codexTailer) jobs() {
 			at = cs.LastEvent
 		}
 	}
-	t.s.Jobs, t.s.JobsAt = append(jobs, t.cells...), at
+	jobs = append(jobs, t.cells...)
+	t.s.Jobs, t.s.JobsAt = jobs, at
 }
 
 // cell tracks background exec cells: an exec that answers "Script running with cell ID N"

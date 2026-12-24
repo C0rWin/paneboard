@@ -73,7 +73,7 @@ type fakeRepo struct {
 	calls  []string
 }
 
-func (f *fakeRepo) run(dir, name string, args ...string) ([]byte, error) {
+func (f *fakeRepo) run(_, name string, args ...string) ([]byte, error) {
 	cmd := name + " " + strings.Join(args, " ")
 	f.mu.Lock()
 	f.calls = append(f.calls, cmd)
@@ -272,7 +272,8 @@ func TestGitCacheConcurrencyBound(t *testing.T) {
 	f := &fakeRepo{branch: "feature/x"}
 	c := testCache(func(dir, name string, args ...string) ([]byte, error) {
 		n := active.Add(1)
-		for p := peak.Load(); n > p && !peak.CompareAndSwap(p, n); p = peak.Load() {
+		for p := peak.Load(); n > p && !peak.CompareAndSwap(p, n); {
+			p = peak.Load()
 		}
 		time.Sleep(5 * time.Millisecond)
 		active.Add(-1)

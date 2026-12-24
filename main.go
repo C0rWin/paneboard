@@ -32,7 +32,7 @@ func main() {
 			path += ":" + d
 		}
 	}
-	os.Setenv("PATH", path)
+	_ = os.Setenv("PATH", path)
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
