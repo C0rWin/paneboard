@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
 - Sent comments show what the agent did with them: ✓ once the lines they are about have changed, ○ while they have not, under the lines, in the file list and in the detail pane ("comments sent 5m ago: ✓ 2 changed ○ 1 not changed yet"). The lines are found by their content, so code moving up or down is not a change. A new round of comments drops the earlier ones the agent already dealt with.
 - A comment can cover a range of lines: `v` marks where it starts and `c` comments on everything up to the cursor. `alt+enter` adds a line to a comment; the editor opens under the diff and grows with the text.
