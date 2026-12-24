@@ -55,24 +55,42 @@ func (geminiAdapter) ParseTitle(title string) (TitleState, string, bool) {
 	return StateUnknown, "", false
 }
 
-func (geminiAdapter) Transcript(_ []string, cwd string, started time.Time) string {
+func (a geminiAdapter) Transcript(_ []string, cwd string, started time.Time) string {
+	return soleSession(a, cwd, started)
+}
+
+func (geminiAdapter) policy() sessionPolicy { return sessionPolicy{latest: true} }
+
+func (geminiAdapter) Sessions(cwd string, since time.Time) []session {
 	dir := geminiProjectDir(geminiRoot(), cwd)
 	if dir == "" {
-		return ""
+		return nil
 	}
 	// Sessions from before the jsonl format are single .json documents.
-	var best string
-	var bestTime time.Time
+	var out []session
 	for _, ext := range []string{".jsonl", ".json"} {
-		f := newestFile(filepath.Join(dir, "chats", "session-*"+ext), started)
-		if f == "" {
-			continue
-		}
-		if st, err := os.Stat(f); err == nil && st.ModTime().After(bestTime) {
-			best, bestTime = f, st.ModTime()
+		matches, _ := filepath.Glob(filepath.Join(dir, "chats", "session-*"+ext))
+		for _, m := range matches {
+			if st, err := os.Stat(m); err == nil && !st.ModTime().Before(since) {
+				out = append(out, session{path: m, created: geminiStart(m), mod: st.ModTime()})
+			}
 		}
 	}
-	return best
+	return out
+}
+
+// geminiStart reads startTime from the session header (the first line, or the whole legacy document).
+func geminiStart(path string) time.Time {
+	f, err := os.Open(path)
+	if err != nil {
+		return time.Time{}
+	}
+	defer f.Close()
+	var h struct {
+		StartTime time.Time `json:"startTime"`
+	}
+	_ = json.NewDecoder(f).Decode(&h)
+	return h.StartTime
 }
 
 // geminiRoot is ~/.gemini, or $GEMINI_CLI_HOME/.gemini when the CLI's home is overridden.

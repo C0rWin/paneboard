@@ -81,35 +81,43 @@ func opencodeDataDir() string {
 	return filepath.Join(os.Getenv("HOME"), ".local", "share", "opencode")
 }
 
-// Transcript picks the newest top-level session for cwd written since the process started. Release
-// channels other than latest keep their own opencode-<channel>.db, so every database is asked.
-func (opencodeAdapter) Transcript(_ []string, cwd string, started time.Time) string {
-	if cwd == "" {
-		return ""
-	}
+// Transcript picks the first top-level session for cwd created after the process started, else
+// the newest written since. See assignSessions.
+func (a opencodeAdapter) Transcript(_ []string, cwd string, started time.Time) string {
+	return soleSession(a, cwd, started)
+}
+
+func (opencodeAdapter) policy() sessionPolicy { return sessionPolicy{latest: true} }
+
+// Sessions asks every database: release channels other than latest keep their own
+// opencode-<channel>.db.
+func (opencodeAdapter) Sessions(cwd string, since time.Time) []session {
 	dirs := sqlQuote(cwd)
 	if resolved, err := filepath.EvalSymlinks(cwd); err == nil && resolved != cwd {
 		dirs += "," + sqlQuote(resolved)
 	}
-	var since int64
-	if !started.IsZero() {
-		since = started.Add(-time.Second).UnixMilli()
+	var from int64
+	if !since.IsZero() {
+		from = since.UnixMilli()
 	}
-	q := fmt.Sprintf(`SELECT id, time_updated u FROM session_v2 WHERE parent_id IS NULL AND time_archived IS NULL
-AND directory IN (%s) AND time_updated >= %d ORDER BY time_updated DESC LIMIT 1`, dirs, since)
+	q := fmt.Sprintf(`SELECT id, time_created c, time_updated u FROM session_v2 WHERE parent_id IS NULL
+AND time_archived IS NULL AND directory IN (%s) AND time_updated >= %d`, dirs, from)
 	dbs, _ := filepath.Glob(filepath.Join(opencodeDataDir(), "opencode*.db"))
-	var best string
-	var bestAt int64
+	var out []session
 	for _, db := range dbs {
 		var rows []struct {
 			ID string `json:"id"`
+			C  int64  `json:"c"`
 			U  int64  `json:"u"`
 		}
-		if sqliteJSON(db, q, &rows) == nil && len(rows) > 0 && rows[0].U > bestAt {
-			best, bestAt = db+"#"+rows[0].ID, rows[0].U
+		if sqliteJSON(db, q, &rows) != nil {
+			continue
+		}
+		for _, r := range rows {
+			out = append(out, session{path: db + "#" + r.ID, created: time.UnixMilli(r.C), mod: time.UnixMilli(r.U)})
 		}
 	}
-	return best
+	return out
 }
 
 func (opencodeAdapter) NewTailer(path string) Tailer { return newOpencodeTailer(path) }

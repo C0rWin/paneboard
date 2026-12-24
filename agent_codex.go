@@ -76,7 +76,7 @@ func codexHome() string {
 
 // Transcript prefers a rollout the process holds open (in-process sessions). With the
 // app-server daemon nothing is open here, so it searches the live rollouts for this cwd.
-func (codexAdapter) Transcript(open []string, cwd string, started time.Time) string {
+func (a codexAdapter) Transcript(open []string, cwd string, started time.Time) string {
 	root := codexHome() + "sessions/"
 	var own []string
 	for _, f := range open {
@@ -85,22 +85,27 @@ func (codexAdapter) Transcript(open []string, cwd string, started time.Time) str
 		}
 	}
 	if len(own) > 0 {
-		return pickCodexRollout(own, "", started)
+		return assignSessions(codexSessions(own, "", started.Add(-startSlack)), []claim{{started: started}}, sessionPolicy{})[0]
 	}
+	return soleSession(a, cwd, started)
+}
+
+func (codexAdapter) policy() sessionPolicy { return sessionPolicy{} }
+
+func (codexAdapter) Sessions(cwd string, since time.Time) []session {
+	root := codexHome() + "sessions/"
 	files, _ := filepath.Glob(root + "*/*/*/rollout-*.jsonl")
 	zst, _ := filepath.Glob(root + "*/*/*/rollout-*.jsonl.zst")
-	return pickCodexRollout(append(files, zst...), cwd, started)
+	return codexSessions(append(files, zst...), cwd, since)
 }
 
 func isCodexRollout(f string) bool {
 	return strings.HasPrefix(filepath.Base(f), "rollout-") && (strings.HasSuffix(f, ".jsonl") || strings.HasSuffix(f, ".jsonl.zst"))
 }
 
-// pickCodexRollout chooses among top-level rollouts (interactive before `codex exec`) the
-// session created first after the process started: two panes in one cwd each get their own.
-// Failing that, a resumed session: the newest one written since the start. cwd, if set, must
-// match the session's.
-func pickCodexRollout(files []string, cwd string, started time.Time) string {
+// codexSessions lists top-level rollouts (sub-agents and Codex Desktop left out) written since
+// a time, interactive ones ranked above `codex exec` runs. cwd, if set, must match the session's.
+func codexSessions(files []string, cwd string, since time.Time) []session {
 	if cwd != "" {
 		cwd = codexRealPath(cwd)
 	}
@@ -110,19 +115,14 @@ func pickCodexRollout(files []string, cwd string, started time.Time) string {
 			plain[f] = true
 		}
 	}
-	type cand struct {
-		path         string
-		rank         int // 4/3 interactive fresh/resumed, 2/1 exec
-		created, mod time.Time
-	}
-	var best cand
+	var out []session
 	for _, f := range files {
 		zst := strings.HasSuffix(f, ".zst")
 		if zst && plain[strings.TrimSuffix(f, ".zst")] {
 			continue
 		}
 		st, err := os.Stat(f)
-		if err != nil || st.IsDir() || st.ModTime().Before(started) {
+		if err != nil || st.IsDir() || st.ModTime().Before(since) {
 			continue
 		}
 		m, ok := readCodexMeta(f)
@@ -132,31 +132,17 @@ func pickCodexRollout(files []string, cwd string, started time.Time) string {
 		if cwd != "" && codexRealPath(m.Payload.Cwd) != cwd {
 			continue
 		}
-		c := cand{path: f, created: m.created(f), mod: st.ModTime(), rank: 3}
+		s := session{path: f, created: m.created(f), mod: st.ModTime(), rank: 2}
+		// Compression rewrites old sessions; only a live (plain) file can be a resumed one.
+		if zst && s.created.Before(since) {
+			continue
+		}
 		if m.Payload.Originator == "codex_exec" {
-			c.rank = 1
+			s.rank = 1
 		}
-		if !c.created.Before(started) {
-			c.rank++
-		} else if zst {
-			// Compression rewrites old sessions; only a live (plain) file can be a resumed one.
-			continue
-		}
-		switch {
-		case c.rank != best.rank:
-			if c.rank < best.rank {
-				continue
-			}
-		case c.rank%2 == 0: // fresh: closest to the start
-			if !c.created.Before(best.created) {
-				continue
-			}
-		case !c.mod.After(best.mod):
-			continue
-		}
-		best = c
+		out = append(out, s)
 	}
-	return best.path
+	return out
 }
 
 func codexRealPath(p string) string {

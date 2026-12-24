@@ -103,16 +103,68 @@ func modTime(path string) time.Time {
 	return st.ModTime()
 }
 
+type agentProc struct {
+	a   Adapter
+	pid int
+}
+
+// resolveTranscripts maps agent pids to their transcripts. Agents matched by directory and time
+// are resolved together per directory, so two panes there never share one transcript.
+func resolveTranscripts(raw []rawPane, found map[string]agentProc, open map[int][]string, procs procTable) map[int]string {
+	files := map[int]string{}
+	type group struct {
+		l      sessionLister
+		cwd    string
+		claims []claim
+	}
+	groups := map[string]*group{}
+	for _, rp := range raw {
+		ap, ok := found[rp.ID]
+		if !ok {
+			continue
+		}
+		started := procs.procs[ap.pid].started
+		l, shared := ap.a.(sessionLister)
+		if !shared || rp.Path == "" {
+			files[ap.pid] = ap.a.Transcript(open[ap.pid], rp.Path, started)
+			continue
+		}
+		// An empty cwd leaves only what the process itself points at (codex's open rollout).
+		if f := ap.a.Transcript(open[ap.pid], "", started); f != "" {
+			files[ap.pid] = f
+			continue
+		}
+		k := ap.a.Name() + "\x00" + rp.Path
+		if groups[k] == nil {
+			groups[k] = &group{l: l, cwd: rp.Path}
+		}
+		groups[k].claims = append(groups[k].claims, claim{ap.pid, started})
+	}
+	held := map[string]bool{}
+	for _, f := range files {
+		held[f] = true
+	}
+	for _, g := range groups {
+		since := g.claims[0].started
+		for _, c := range g.claims {
+			if c.started.Before(since) {
+				since = c.started
+			}
+		}
+		ss := slices.DeleteFunc(g.l.Sessions(g.cwd, since.Add(-startSlack)), func(s session) bool { return held[s.path] })
+		for pid, f := range assignSessions(ss, g.claims, g.l.policy()) {
+			files[pid] = f
+		}
+	}
+	return files
+}
+
 func (d *daemon) tick(now time.Time) error {
 	raw, err := listPanes()
 	if err != nil {
 		return err
 	}
 	procs := readProcs()
-	type agentProc struct {
-		a   Adapter
-		pid int
-	}
 	found := map[string]agentProc{}
 	var pids []int
 	refresh := now.Sub(d.lsofAt) > lsofEvery
@@ -129,14 +181,7 @@ func (d *daemon) tick(now time.Time) error {
 		}
 	}
 	if refresh {
-		open := openFiles(pids)
-		files := map[int]string{}
-		for _, rp := range raw {
-			if ap, ok := found[rp.ID]; ok {
-				files[ap.pid] = ap.a.Transcript(open[ap.pid], rp.Path, procs.procs[ap.pid].started)
-			}
-		}
-		d.files, d.lsofAt = files, now
+		d.files, d.lsofAt = resolveTranscripts(raw, found, openFiles(pids), procs), now
 	}
 
 	acks, snoozes := loadStamps(acksPath()), loadStamps(snoozesPath())

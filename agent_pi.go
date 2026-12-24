@@ -47,34 +47,27 @@ func (piAdapter) ParseTitle(title string) (TitleState, string, bool) {
 func isBraille(r rune) bool { return r > 0x2800 && r <= 0x28ff }
 
 const (
-	// ps start times are whole seconds; pi creates its session a few seconds after launch.
-	piStartSlack  = 2 * time.Second
+	// pi creates its session a few seconds after launch.
 	piStartWindow = 2 * time.Minute
 )
 
-// Transcript takes the first session started after the process, so panes in one cwd keep their
-// own; with none, it resumed one (pi -c, --resume): the newest written since start.
-func (piAdapter) Transcript(_ []string, cwd string, started time.Time) string {
-	if cwd == "" {
-		return ""
-	}
-	glob := escapeGlob(piSessionDir(cwd)) + "*.jsonl"
-	matches, _ := filepath.Glob(glob)
-	var best string
-	var bestStart time.Time
+// Transcript takes the first session started after the process; with none, it resumed one
+// (pi -c, --resume): the newest written since start. See assignSessions.
+func (a piAdapter) Transcript(_ []string, cwd string, started time.Time) string {
+	return soleSession(a, cwd, started)
+}
+
+func (piAdapter) policy() sessionPolicy { return sessionPolicy{window: piStartWindow} }
+
+func (piAdapter) Sessions(cwd string, since time.Time) []session {
+	matches, _ := filepath.Glob(escapeGlob(piSessionDir(cwd)) + "*.jsonl")
+	var out []session
 	for _, m := range matches {
-		st := piSessionStart(m)
-		if st.IsZero() || st.Before(started.Add(-piStartSlack)) || st.After(started.Add(piStartWindow)) {
-			continue
-		}
-		if best == "" || st.Before(bestStart) {
-			best, bestStart = m, st
+		if st, err := os.Stat(m); err == nil && !st.ModTime().Before(since) {
+			out = append(out, session{path: m, created: piSessionStart(m), mod: st.ModTime()})
 		}
 	}
-	if best != "" {
-		return best
-	}
-	return newestFile(glob, started)
+	return out
 }
 
 // piSessionStart reads the start time from the file name ("2026-12-23T10-36-47-874Z_<id>"),
