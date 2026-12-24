@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.3
 
 - A pane opened next to another agent of the same kind in the same directory no longer shows its neighbor's transcript before it writes its own (pi, Codex, opencode, Gemini).
 - Linux packages: `.deb`, `.rpm`, `.apk` and Arch `.pkg.tar.zst` for amd64 and arm64, depending on tmux; signed like the archives.
