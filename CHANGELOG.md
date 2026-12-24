@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.1
 
 - `space` marks sessions and `r` sends one reply to all of them. Panes with a dialog open or a half-typed draft are skipped and stay marked.
 
