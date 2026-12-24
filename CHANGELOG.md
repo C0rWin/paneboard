@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.2
 
 - Release archives, their SBOMs and `checksums.txt` are signed with cosign (keyless, via the release workflow) and carry GitHub build provenance; the README shows how to verify a download.
 - The daemon creates its cache directory, state, lock and log files readable only by you (an existing state file switches on its next write).
