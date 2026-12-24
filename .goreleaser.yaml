@@ -32,6 +32,20 @@ release:
 checksum:
   name_template: checksums.txt
 
+sboms:
+  - artifacts: archive
+
+# Keyless: the certificate names this repository's release workflow and tag.
+signs:
+  - cmd: cosign
+    artifacts: all
+    signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - "--bundle=${signature}"
+      - "${artifact}"
+      - "--yes"
+
 changelog:
   use: git
   sort: asc

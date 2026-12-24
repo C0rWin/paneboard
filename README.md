@@ -62,6 +62,28 @@ go install github.com/c0rwin/paneboard@latest
 
 or grab a binary from [Releases](https://github.com/c0rwin/paneboard/releases) (macOS and Linux, amd64 and arm64).
 
+<details>
+<summary>Verifying a release download</summary>
+
+Every archive, its SBOM (`*.sbom.json`) and `checksums.txt` are signed with [cosign](https://github.com/sigstore/cosign) by the release workflow, without a long-lived key; the signature bundle sits next to each file as `*.sigstore.json`. To check an archive:
+
+```sh
+cosign verify-blob \
+  --bundle paneboard_0.4.2_darwin_arm64.tar.gz.sigstore.json \
+  --certificate-identity-regexp '^https://github.com/C0rWin/paneboard/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  paneboard_0.4.2_darwin_arm64.tar.gz
+```
+
+The archives also carry GitHub build provenance, which needs only `gh`:
+
+```sh
+gh attestation verify paneboard_0.4.2_darwin_arm64.tar.gz -R C0rWin/paneboard
+```
+
+Releases before 0.4.2 are not signed.
+</details>
+
 Then add the key binding and the status counter to tmux:
 
 ```sh

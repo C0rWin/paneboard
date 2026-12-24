@@ -7,6 +7,9 @@ name: release
 
 permissions:
   contents: write
+  # keyless cosign signatures and build provenance use the workflow's OIDC token
+  id-token: write
+  attestations: write
 
 jobs:
   goreleaser:
@@ -18,6 +21,8 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - uses: sigstore/cosign-installer@v4.1.4
+      - uses: anchore/sbom-action/download-syft@v0
       - uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
@@ -25,6 +30,9 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-checksums: dist/checksums.txt
       - name: bump Homebrew formula
         run: scripts/bump-formula.sh "$GITHUB_REF_NAME"
         env:
