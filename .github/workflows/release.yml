@@ -23,11 +23,16 @@ jobs:
           go-version-file: go.mod
       - uses: sigstore/cosign-installer@v4.1.4
       - uses: anchore/sbom-action/download-syft@v0
+      # a missing section fails the release before anything is published
+      - name: release notes from CHANGELOG.md
+        run: >-
+          scripts/release-notes.sh "$GITHUB_REF_NAME"
+          > "$RUNNER_TEMP/notes.md"
       - uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
           version: "~> v2"
-          args: release --clean
+          args: release --clean --release-notes=${{ runner.temp }}/notes.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - uses: actions/attest-build-provenance@v4
