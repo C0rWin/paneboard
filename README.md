@@ -49,9 +49,11 @@ Branch, worktree, commits ahead and behind, the pull request with its checks and
 
 ### Comments on files, sent to the agent
 
-In a file opened from `e`, `↑↓` move a line cursor and `c` comments on that line, a removed one included; `c` again edits the comment and an empty one deletes it. Comments pile up across the session's files and survive a restart, counted in the list and the detail pane. `r` puts them all in the reply to the session, each with the line's code, so the agent knows exactly what you mean; sending clears them. `R` opens the highlighted file in tuicr instead, at the cursor's line, and its comments join the same reply.
+In a file opened from `e`, `↑↓` move a line cursor and `c` comments on that line, a removed one included; `v` first marks a range of lines to comment on together. `alt+enter` starts a new line in a comment, `c` again edits it and an empty one deletes it. Comments pile up across the session's files and survive a restart, counted in the list and the detail pane. `r` puts them all in the reply to the session, each with its code, so the agent knows exactly what you mean.
 
-![Commenting on lines in two files, then sending the comments to the session](docs/comments.gif)
+Once sent, a comment shows what the agent did with it: ✓ when the lines it is about have changed, ○ while they have not, under the lines, in the file list and in the detail pane. paneboard finds the lines by their content, so code moving up or down is not a change. `R` opens the highlighted file in tuicr instead, at the cursor's line, and its comments join the same reply.
+
+![Comments on a line and a range, sent to the session; the agent changes one line and it turns ✓](docs/comments.gif)
 
 ### One reply to several sessions
 
@@ -182,7 +184,7 @@ The feature then says why it is off (`R` shows "review is off: tuicr is disabled
 | `z` | snooze a session (`30m`, `2h`, minutes); `z` again wakes it |
 | `d` | the session's diff since it started; `d` or `esc` closes it |
 | `e` | the session's changed files; `↑↓` pick one, `enter` opens its diff, where `↑↓` move the line cursor and `←→` step through the files; `R` opens the file in tuicr; `esc` steps back |
-| `c` | in a file opened from `e`, comment on the cursor's line (an empty comment deletes it); `r` sends every comment with the reply |
+| `c` | in a file opened from `e`, comment on the cursor's line, or on the range marked with `v`; `alt+enter` adds a line, an empty comment deletes it. `r` sends every comment with the reply; sent ones show ✓ once the agent changed their lines, ○ until then |
 | `s` | the pane preview over the whole detail pane, to follow what the agent prints; `s` or `esc` goes back |
 | `R` | review the session's changes in [tuicr](https://tuicr.dev/) (needs `git` and `tuicr`); your comments open in the reply composer for the agent, a long review goes to a file the agent reads. A session that edited several repositories or worktrees asks which one first; later rounds offer only what is new |
 | `/` | filter by task, request, reply, path or status |

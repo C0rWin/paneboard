@@ -3,9 +3,13 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os/exec"
 	"path"
+	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -14,8 +18,59 @@ import (
 // demoBackend drives the dashboard with invented sessions: for screenshots, the README GIF and
 // trying paneboard without agents running. Replies and approvals change its state.
 type demoBackend struct {
-	mu    sync.Mutex
-	panes []Pane
+	mu     sync.Mutex
+	panes  []Pane
+	fixes  map[string]*demoFix // by file
+	answer time.Duration       // how long the demo agent takes over comments
+}
+
+// demoFix is the line the demo agent rewrites for the first comment sent to it, and its reply.
+type demoFix struct {
+	pane, loc string
+	line      int
+	text      string
+	at        time.Time
+	replied   bool
+}
+
+var demoNoteLoc = regexp.MustCompile("`([^`\\s]+):(\\d+)(?:-\\d+)?`")
+
+// demoLines is a whole demo file: filler around its changed lines from line 11, as demoPatch
+// shows them.
+func demoLines(f string, h [2][]string) []string {
+	var out []string
+	for n := 1; n < 10; n++ {
+		out = append(out, fmt.Sprintf("# %s, line %d", path.Base(f), n))
+	}
+	out = append(append(out, ""), h[1]...)
+	return append(out, "", "# end")
+}
+
+// hunk is a file's change with the agent's fix in once it is due; the caller holds d.mu.
+func (d *demoBackend) hunk(abs, rel string) [2][]string {
+	h := demoHunk(rel)
+	if fx := d.fixes[abs]; fx != nil && !time.Now().Before(fx.at) {
+		h[1] = slices.Clone(h[1])
+		h[1][fx.line-11] = fx.text
+	}
+	return h
+}
+
+const demoOutside = "# Importing the staging VPC\n\n1. terraform import the VPC and subnets\n" +
+	"2. plan must show no changes\n3. then move the NAT gateway"
+
+func (d *demoBackend) fileLines(file string) ([]string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, p := range d.panes {
+		if slices.ContainsFunc(demoElsewhere[p.ID], func(e fileEntry) bool { return e.Path == file && e.State == stateOutside }) {
+			return strings.Split(demoOutside, "\n"), nil
+		}
+		if rel, ok := strings.CutPrefix(file, p.Path+"/"); ok && p.Sess != nil && slices.Contains(demoRel(p), rel) {
+			return demoLines(rel, d.hunk(file, rel)), nil
+		}
+	}
+	return nil, fs.ErrNotExist
 }
 
 func runDemo() error {
@@ -84,7 +139,7 @@ var demoSpecs = []demoSpec{
 }
 
 func newDemo(now time.Time) *demoBackend {
-	d := &demoBackend{}
+	d := &demoBackend{fixes: map[string]*demoFix{}, answer: 5 * time.Second}
 	for _, sp := range demoSpecs {
 		p := Pane{ID: sp.id, Target: sp.target, Window: sp.agent, Cmd: sp.agent, Path: sp.path, Agent: sp.agent,
 			Task: sp.title, Status: sp.status, Reason: sp.reason, Activity: now.Add(-sp.ago)}
@@ -284,7 +339,7 @@ func (d *demoBackend) diff(p Pane) (string, error) {
 		adds, dels = adds+len(h[1]), dels+len(h[0])
 		stat = append(stat, fmt.Sprintf(" %-40s | %2d %s%s", f, len(h[0])+len(h[1]),
 			demoColor("32", strings.Repeat("+", len(h[1]))), demoColor("31", strings.Repeat("-", len(h[0])))))
-		patch = append(patch, demoPatch(i, f)...)
+		patch = append(patch, demoPatch(i, f, h)...)
 	}
 	stat = append(stat, fmt.Sprintf(" %d files changed, %d insertions(+), %d deletions(-)", len(p.Sess.Files), adds, dels))
 	return joinDiff(diffBase(p.Git), strings.Join(stat, "\n"), strings.Join(patch, "\n"), demoUntracked[p.ID]), nil
@@ -310,8 +365,8 @@ func demoHunk(f string) [2][]string {
 }
 
 // demoPatch is the colored patch of the i-th changed file.
-func demoPatch(i int, f string) []string {
-	h, c := demoHunk(f), demoColor
+func demoPatch(i int, f string, h [2][]string) []string {
+	c := demoColor
 	patch := []string{c("1", "diff --git a/"+f+" b/"+f), c("1", "index 3b9e0c4..8d2f1a7 100644"),
 		c("1", "--- a/"+f), c("1", "+++ b/"+f),
 		c("36", fmt.Sprintf("@@ -%d,%d +%d,%d @@", 10+i*7, len(h[0])+2, 10+i*7, len(h[1])+2)), " "}
@@ -350,8 +405,7 @@ func (d *demoBackend) fileDiff(f fileEntry) (string, error) {
 	case stateGone:
 		return "this file no longer exists: deleted, moved, or its worktree was removed", nil
 	case stateOutside:
-		return "# Importing the staging VPC\n\n1. terraform import the VPC and subnets\n" +
-			"2. plan must show no changes\n3. then move the NAT gateway", nil
+		return demoOutside, nil
 	}
 	if f.State == stateNew {
 		c := demoColor
@@ -359,12 +413,25 @@ func (d *demoBackend) fileDiff(f fileEntry) (string, error) {
 			c("1", "--- /dev/null"), c("1", "+++ b/"+f.Path), c("36", "@@ -0,0 +1,3 @@"),
 			c("32", "+id,amount,currency"), c("32", "+1001,4200,EUR"), c("32", "+1002,990,USD")}, "\n"), nil
 	}
-	return strings.Join(demoPatch(0, f.Path), "\n"), nil
+	d.mu.Lock()
+	h := d.hunk(filepath.Join(f.Repo, f.Path), f.Path)
+	d.mu.Unlock()
+	return strings.Join(demoPatch(0, f.Path, h), "\n"), nil
 }
 
 func (d *demoBackend) state() (State, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	now := time.Now()
+	for _, fx := range d.fixes {
+		if p := d.pane(fx.pane); p != nil && p.Sess != nil && !fx.replied && !now.Before(fx.at) {
+			fx.replied = true
+			p.Status, p.Reason, p.TitleState = StTurn, "", ""
+			p.Sess.LastText, p.Sess.LastTextAt, p.Sess.TurnEnded = "Changed "+fx.loc+" as you asked. "+
+				"The rest I left as it is on purpose; my notes above say why. Tell me if you still want it changed.", fx.at, true
+			p.Sess.Action, p.Sess.ActionAt = "edit "+fx.loc, fx.at
+		}
+	}
 	panes := append([]Pane(nil), d.panes...)
 	for i := range panes {
 		if s := panes[i].Sess; s != nil {
@@ -440,6 +507,19 @@ func (d *demoBackend) send(_ Adapter, id, text string) error {
 		p.Status, p.Reason, p.TitleState, p.Acked = StWorking, "thinking", "", false
 		p.Sess.Goal, p.Sess.GoalAt, p.Sess.LastText, p.Sess.TurnEnded = text, now, "", false
 		p.Sess.Action, p.Sess.ActionAt, p.Sess.LastEvent = "thinking", now, now
+		// The first comment sent gets its line rewritten after a while, as a real agent would.
+		if m := demoNoteLoc.FindStringSubmatch(text); m != nil {
+			line, _ := strconv.Atoi(m[2])
+			if h := demoHunk(m[1]); line > 10 && line-11 < len(h[1]) {
+				old := h[1][line-11]
+				fixed := strings.Replace(old, "var.cidr_block", `"10.20.0.0/16"`, 1)
+				if fixed == old {
+					fixed += "  # per review"
+				}
+				abs := filepath.Join(p.Path, m[1])
+				d.fixes[abs] = &demoFix{pane: id, loc: m[1] + ":" + m[2], line: line, text: fixed, at: now.Add(d.answer)}
+			}
+		}
 	}
 	return nil
 }

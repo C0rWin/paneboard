@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"strconv"
@@ -44,40 +45,45 @@ type previewMsg struct {
 }
 
 type model struct {
-	st         State
-	view       []int
-	cur, top   int
-	selID      string
-	mode       uiMode
-	in         textinput.Model
-	filter     string
-	agentsOnly bool
-	preview    previewMsg
-	hits       []hit
-	hcur, htop int
-	texts      map[string][]string
-	query      string
-	note       string
-	w, h       int
-	jumpID     string
-	jumpQuery  string
-	lineOwner  []int // list line on screen → view index, from the last render
-	scroll     int   // preview lines scrolled back into history
-	screenFull bool  // s: the screen preview fills the detail pane
-	screenRows int   // rows of the screen preview at the last render, what ctrl+u/ctrl+d page by
-	help       bool
-	ta         textarea.Model
-	reply      replyCtx
-	be         backend
-	diff       diffMsg // shown in place of the screen while diff.id is selected
-	diffTop    int     // first diff line on screen
-	diffCur    int     // a file's diff in e: the row c comments on
-	files      filesView
-	notes      noteStore // comments written in e, per session, until sent
-	noteFor    fileNote  // the line the comment input is for
-	reviews    reviewStore
-	review     reviewChoice
-	marked     map[string]bool // pane IDs marked with space for one reply to all of them
+	st           State
+	view         []int
+	cur, top     int
+	selID        string
+	mode         uiMode
+	in           textinput.Model
+	filter       string
+	agentsOnly   bool
+	preview      previewMsg
+	hits         []hit
+	hcur, htop   int
+	texts        map[string][]string
+	query        string
+	note         string
+	w, h         int
+	jumpID       string
+	jumpQuery    string
+	lineOwner    []int // list line on screen → view index, from the last render
+	scroll       int   // preview lines scrolled back into history
+	screenFull   bool  // s: the screen preview fills the detail pane
+	screenRows   int   // rows of the screen preview at the last render, what ctrl+u/ctrl+d page by
+	help         bool
+	ta           textarea.Model
+	reply        replyCtx
+	be           backend
+	diff         diffMsg // shown in place of the screen while diff.id is selected
+	diffTop      int     // first diff line on screen
+	diffCur      int     // a file's diff in e: the row c comments on
+	diffMark     int     // where a range started, while marking
+	marking      bool    // v: c comments on the rows from diffMark to diffCur
+	files        filesView
+	notes        noteStore // comments written in e, per session
+	noteFor      fileNote  // the lines the comment editor is for
+	cta          textarea.Model
+	noteState    map[string]noteState // by comment id: what became of a sent comment's lines
+	notesChecked map[string]time.Time
+	reviews      reviewStore
+	review       reviewChoice
+	marked       map[string]bool // pane IDs marked with space for one reply to all of them
 }
 
 // backend is where the dashboard reads state and acts: tmux plus the daemon, or the demo.
@@ -105,6 +111,7 @@ type backend interface {
 	writeReview(path, text string) error
 	notes() (noteStore, error)
 	saveNotes(key string, list []fileNote) error
+	fileLines(path string) ([]string, error)
 }
 
 type liveBackend struct{}
@@ -147,7 +154,7 @@ func runModel(be backend) error {
 	applyTheme(cfg.Theme.Name, cfg.Theme.Colors)
 	in := textinput.New()
 	in.Prompt = ""
-	m := &model{in: in, ta: newComposer(), agentsOnly: true, be: be}
+	m := &model{in: in, ta: newComposer(), cta: newComposer(), agentsOnly: true, be: be}
 	if cfgErr != nil {
 		m.note = cfgErr.Error()
 	}
@@ -315,7 +322,17 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.mode != modeResults {
 			m.reload()
 		}
-		return m, tea.Batch(tick(), m.previewCmd())
+		var check tea.Cmd
+		if p := m.selected(); p != nil && time.Since(m.notesChecked[reviewKey(p)]) >= notesCheckEvery {
+			check = m.checkNotes(reviewKey(p))
+		}
+		return m, tea.Batch(tick(), m.previewCmd(), check)
+	case noteStateMsg:
+		if m.noteState == nil {
+			m.noteState = map[string]noteState{}
+		}
+		maps.Copy(m.noteState, msg.states)
+		return m, nil
 	case previewMsg:
 		m.preview = msg
 		return m, nil
@@ -373,8 +390,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		switch m.mode {
-		case modeFilter, modeSearchInput, modeSnooze, modeComment:
+		case modeFilter, modeSearchInput, modeSnooze:
 			return m.updateInput(msg)
+		case modeComment:
+			return m.updateComment(msg)
 		case modeResults:
 			return m.updateResults(msg)
 		case modeReply:
@@ -390,7 +409,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) startInput(mode uiMode, value string) tea.Cmd {
-	m.mode, m.note, m.in.Width = mode, "", 0
+	m.mode, m.note = mode, ""
 	m.in.SetValue(value)
 	m.in.CursorEnd()
 	return m.in.Focus()
@@ -604,10 +623,6 @@ func (m *model) updateInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		mode := m.mode
 		m.mode = modeList
 		m.in.Blur()
-		if mode == modeComment {
-			m.saveComment(value)
-			return m, nil
-		}
 		if mode == modeSearchInput && value != "" {
 			m.note = fmt.Sprintf("searching for %q…", value)
 			return m, searchPanes(m.be, value, m.st.Panes)

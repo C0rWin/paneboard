@@ -30,7 +30,7 @@ type replyCtx struct {
 	draft       bool   // composer was prefilled with text already typed in the pane
 	review      *reviewResult
 	reviewKey   string
-	notesKey    string   // the session whose comments from e the text carries, cleared on send
+	notesKey    string   // the session whose comments from e the text carries, marked sent on send
 	many        []string // pane IDs of a reply to every marked session
 }
 
@@ -204,9 +204,10 @@ func (m *model) updateReply(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.recordReview(key, review.round)
 		}
 		if err == nil && notesKey != "" {
-			if err := m.setNotes(notesKey, nil); err != nil {
+			if err := m.markSent(notesKey); err != nil {
 				m.note += " (comments: " + err.Error() + ")"
 			}
+			return m, tea.Batch(m.previewCmd(), m.checkNotes(notesKey))
 		}
 		return m, m.previewCmd()
 	case k == "tab" && r.suggestion != "" && m.ta.Value() == "":
