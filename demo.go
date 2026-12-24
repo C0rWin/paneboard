@@ -208,6 +208,43 @@ func demoFiles(dir string, rel ...string) []string {
 	return out
 }
 
+// demoOutput is what a running tool prints, long enough that the screen has history to scroll.
+var demoOutput = map[string][]string{
+	"%6": {
+		"Acquiring state lock. This may take a few moments...",
+		"module.vpc.aws_vpc.this: Refreshing state... [id=vpc-0a41c2e]",
+		"module.vpc.aws_subnet.private[0]: Refreshing state... [id=subnet-07c1]",
+		"module.vpc.aws_subnet.private[1]: Refreshing state... [id=subnet-0d92]",
+		"module.vpc.aws_subnet.public[0]: Refreshing state... [id=subnet-0f13]",
+		"module.vpc.aws_subnet.public[1]: Refreshing state... [id=subnet-0a77]",
+		"module.vpc.aws_internet_gateway.this: Refreshing state... [id=igw-03be]",
+		"module.vpc.aws_route_table.public: Refreshing state... [id=rtb-0c55]",
+		"",
+		"Terraform will perform the following actions:",
+		"",
+		"  # module.vpc.aws_nat_gateway.this[0] will be created",
+		"  + resource \"aws_nat_gateway\" \"this\" {",
+		"      + allocation_id = (known after apply)",
+		"      + subnet_id     = \"subnet-0f13\"",
+		"      + tags          = { \"Name\" = \"staging-nat-a\" }",
+		"    }",
+		"",
+		"  # module.vpc.aws_route_table.private[0] will be updated in-place",
+		"  ~ resource \"aws_route_table\" \"private\" {",
+		"      ~ route = [",
+		"          + { cidr_block = \"0.0.0.0/0\", nat_gateway_id = (known after apply) },",
+		"        ]",
+		"    }",
+		"",
+		"  # module.vpc.aws_eip.nat[0] will be created",
+		"  + resource \"aws_eip\" \"nat\" {",
+		"      + domain = \"vpc\"",
+		"    }",
+		"",
+		"Plan: 2 to add, 1 to change, 0 to destroy.",
+	},
+}
+
 var demoUntracked = map[string][]string{
 	"%1": {"db/fixtures/invoices.csv"},
 	"%5": {"docs/img/first-login.png"},
@@ -311,6 +348,13 @@ func (d *demoBackend) screen(id string, _ int, escapes bool) []string {
 		}
 	}
 	out = append(out, "", c("35", "● ")+s.Action)
+	for _, l := range demoOutput[p.ID] {
+		code := "2"
+		if t := strings.TrimLeft(l, " "); t != "" {
+			code = firstNonEmpty(map[byte]string{'+': "32", '~': "33", '-': "31"}[t[0]], code)
+		}
+		out = append(out, "    "+c(code, l))
+	}
 	if p.TitleState == string(StateAttention) {
 		out = append(out, "", c("1;33", "  Allow this command?"), "    "+strings.SplitN(s.Action, " · ", 2)[1], "", c("1", "  [y] yes   [n] no   [a] always"))
 	}

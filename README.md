@@ -33,6 +33,26 @@ It needs no setup inside the agents: no hooks, no plugins, no wrapper you have t
 - **A status-line counter** (`⚠1 ❓3 ⠋5`), desktop notifications, and optional push to your phone through ntfy or Telegram.
 - **Dark and light themes**, picked from your terminal's background, with every color overridable.
 
+## A closer look
+
+### The repository behind each session
+
+Branch, worktree, commits ahead and behind, the pull request with its checks and review comments, what the session has committed since it started, and a warning when two agents edit the same file. `d` opens the session's whole diff in place of the screen; `ctrl+u` `ctrl+d` scroll it.
+
+![Git details, a session's diff and two agents editing the same file](docs/git.gif)
+
+### One reply to several sessions
+
+`space` marks sessions, `r` writes one message to all of them. A session with a dialog open or a half-typed draft is skipped and stays marked, so nothing gets answered by accident.
+
+![Marking four sessions and replying to them at once](docs/broadcast.gif)
+
+### The agent's screen
+
+The live screen keeps at least a third of the detail pane. `s` gives it the whole pane, to follow a long tool run or read an approval in full, and `ctrl+u` `ctrl+d` page back through the scrollback.
+
+![The screen preview opened over the detail pane and scrolled back](docs/screen.gif)
+
 ## Supported agents
 
 | Agent | Status from | Plan / progress | Subagents, jobs | Cost | Approve |
@@ -141,6 +161,7 @@ The feature then says why it is off (`R` shows "review is off: tuicr is disabled
 | Key | Action |
 |---|---|
 | `↑↓` `j` `k`, wheel | move the selection |
+| `pgup` `pgdn`, `home` `end` (`g` `G`) | move a page, or to the first or last session |
 | `enter`, click | open the pane |
 | `r` | reply to the agent, approve its tool call, or open its question |
 | `space` | mark sessions; `r` then sends one reply to all of them, `esc` clears the marks. Panes with a dialog open or a half-typed draft are skipped and stay marked |
@@ -151,12 +172,14 @@ The feature then says why it is off (`R` shows "review is off: tuicr is disabled
 | `s` | the pane preview over the whole detail pane, to follow what the agent prints; `s` or `esc` goes back |
 | `R` | review the session's changes in [tuicr](https://tuicr.dev/) (needs `git` and `tuicr`); your comments open in the reply composer for the agent, a long review goes to a file the agent reads. A session that edited several repositories or worktrees asks which one first; later rounds offer only what is new |
 | `/` | filter by task, request, reply, path or status |
-| `f` | search the scrollback of every pane |
-| `ctrl+u` `ctrl+d` | scroll the pane preview by half its height |
+| `f`, `ctrl+f` | search the scrollback of every pane |
+| `ctrl+u` `ctrl+d`, `shift+↑↓` | scroll the pane preview by half its height, or the diff when it is open |
 | `tab` | show or hide plain shell panes |
 | `?` | help |
+| `esc` | close the diff or the full screen, clear marks, clear the filter, then quit |
+| `q` | quit |
 
-In the reply box, `enter` sends, `alt+enter` adds a line, and `ctrl+o` opens the pane instead.
+In the reply box, `enter` sends (to every marked session when some are marked), `alt+enter` adds a line, `tab` inserts the agent's suggested next message, `y` approves a pending tool call, and `ctrl+o` opens the pane instead.
 
 ## Configuration
 

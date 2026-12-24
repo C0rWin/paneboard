@@ -341,8 +341,8 @@ func TestScreenPreviewKeepsItsRows(t *testing.T) {
 
 		press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
 		view = m.View()
-		if got := screenRowsShown(view); got != len(m.preview.lines) {
-			t.Errorf("%s: s should show the whole screen (%d rows), got %d", p.Target, len(m.preview.lines), got)
+		if want, got := min(len(m.preview.lines), m.screenRows), screenRowsShown(view); got != want || m.screenRows < 20 {
+			t.Errorf("%s: s should fill the detail pane (%d rows of %d), got %d", p.Target, m.screenRows, len(m.preview.lines), got)
 		}
 		if strings.Contains(ansi.Strip(view), "AGENT REPLY") {
 			t.Errorf("%s: s should leave the detail pane to the screen", p.Target)
