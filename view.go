@@ -248,6 +248,9 @@ func (m *model) footer() string {
 		case replyForm:
 			return keys("enter", "open pane to answer there", "esc", "back")
 		}
+		if len(m.reply.many) > 0 {
+			return keys("enter", fmt.Sprintf("send to all %d", len(m.reply.many)), "alt+enter", "new line", "esc", "cancel")
+		}
 		k := []string{"enter", "send", "alt+enter", "new line"}
 		if m.reply.suggestion != "" {
 			k = append(k, "tab", "insert suggestion")
@@ -265,6 +268,9 @@ func (m *model) footer() string {
 	}
 	if m.diff.id != "" {
 		return keys("ctrl+u ctrl+d", "scroll diff", "d esc", "close diff", "↑↓", "select", "enter", "open")
+	}
+	if n := len(m.marked); n > 0 {
+		return keys("space", "mark", "r", fmt.Sprintf("reply to %d marked", n), "esc", "clear marks", "↑↓", "select", "?", "help")
 	}
 	scope := "all panes"
 	if !m.agentsOnly {
@@ -417,7 +423,11 @@ func padLeft(s string, w int) string {
 func (m *model) row(p *Pane, w int, now time.Time) string {
 	tag, title, meta := rowParts(p, now)
 	color := groupOf(p).color
-	head := "   " + lipgloss.NewStyle().Foreground(color).Render(padCells(statusIcon[p.Status], 2)) + " " + tagBadge(tag, color, 7)
+	lead := "   "
+	if m.marked[p.ID] {
+		lead = " " + lipgloss.NewStyle().Foreground(cAccent).Bold(true).Render("●") + " "
+	}
+	head := lead + lipgloss.NewStyle().Foreground(color).Render(padCells(statusIcon[p.Status], 2)) + " " + tagBadge(tag, color, 7)
 	room := max(w-ansi.StringWidth(head)-ansi.StringWidth(meta)-1, 0)
 	return head + padCells(ansi.Truncate(title, room, "…"), room) + " " + meta
 }
@@ -427,7 +437,11 @@ func (m *model) selectedRow(p *Pane, w int, now time.Time) []string {
 	tag, title, meta := rowParts(p, now)
 	color := groupOf(p).color
 	plainMeta := ansi.Strip(meta)
-	head := " ▶ " + padCells(statusIcon[p.Status], 2) + " " + padCells(clip(tag, 7), 7)
+	lead := " ▶ "
+	if m.marked[p.ID] {
+		lead = "▶● "
+	}
+	head := lead + padCells(statusIcon[p.Status], 2) + " " + padCells(clip(tag, 7), 7)
 	room := max(w-ansi.StringWidth(head)-ansi.StringWidth(plainMeta)-1, 0)
 	l1 := lipgloss.NewStyle().Background(color).Foreground(cDark).Bold(true).
 		Render(head + padCells(ansi.Truncate(title, room, "…"), room) + " " + plainMeta)
@@ -1085,6 +1099,8 @@ func (m *model) fitComposer(w, room int) {
 func (m *model) composer(w int) []string {
 	out := []string{""}
 	switch {
+	case len(m.reply.many) > 0:
+		out = append(out, dimStyle.Render("goes to every marked session; ones with a dialog open or a typed draft are skipped"))
 	case m.reply.draft:
 		out = append(out, dimStyle.Render("the pane had a draft; it is loaded here and gets replaced on send"))
 	case m.reply.suggestion != "":
@@ -1097,6 +1113,7 @@ var helpRows = [][2]string{
 	{"↑↓ j k, wheel", "move selection"},
 	{"enter, click", "open the pane (click the selected row)"},
 	{"r", "reply: write to the agent, approve, or open its question"},
+	{"space", "mark sessions; r then sends one reply to all marked (esc clears)"},
 	{"d", "diff of the session's changes in the preview (d or esc closes)"},
 	{"R", "review the session's changes in tuicr; comments go to the composer"},
 	{"n", "jump to the next session waiting on you"},

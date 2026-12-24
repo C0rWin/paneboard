@@ -112,6 +112,7 @@ The feature then says why it is off (`R` shows "review is off: tuicr is disabled
 | `↑↓` `j` `k`, wheel | move the selection |
 | `enter`, click | open the pane |
 | `r` | reply to the agent, approve its tool call, or open its question |
+| `space` | mark sessions; `r` then sends one reply to all of them, `esc` clears the marks. Panes with a dialog open or a half-typed draft are skipped and stay marked |
 | `n` | jump to the next session waiting on you |
 | `a` | mark seen: mute a waiting session until it changes |
 | `z` | snooze a session (`30m`, `2h`, minutes); `z` again wakes it |

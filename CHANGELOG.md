@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `space` marks sessions and `r` sends one reply to all of them. Panes with a dialog open or a half-typed draft are skipped and stay marked.
+
 ## 0.4.0
 
 - `R` reviews a session's changes side by side in [tuicr](https://tuicr.dev/) and sends your comments back to the agent; later rounds offer only what came since.
