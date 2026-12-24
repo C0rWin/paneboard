@@ -25,10 +25,15 @@ Down Sleep 600ms
 Down Sleep 600ms
 Down Sleep 1s
 Enter Sleep 2500ms
-# Flip through the next files without leaving the diff.
-Down Sleep 1800ms
-Down Sleep 1800ms
+# Step through the next files without leaving the diff.
+Right Sleep 1800ms
+Right Sleep 1800ms
 Escape Sleep 1200ms
+# Files git has no diff for: one outside the repository shows as it is.
+Type "G" Sleep 800ms
+Up Sleep 800ms
+Enter Sleep 2500ms
+Escape Sleep 800ms
 Escape Sleep 800ms
 Escape Sleep 600ms
 

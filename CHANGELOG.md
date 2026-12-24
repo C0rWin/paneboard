@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `e` opens for every session that edited files, not only ones in a git repository: files outside git show their text, and files git has no diff for are listed as unchanged (merged or reverted), git-ignored, or gone (deleted, or their worktree removed).
+- In a file's diff `↑↓` scroll it and `←→` step to the previous or next file; `enter` no longer closes it, only `esc` does. The title shows the file's position in the list.
+
 ## 0.6.0
 
 - `e` lists every file the session changed, committed or not, across the repositories and worktrees it touched, with line counts, its state and a mark on files another agent edits too; `enter` shows one file's diff and `↑↓` flip through the others.

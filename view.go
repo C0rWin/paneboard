@@ -270,10 +270,10 @@ func (m *model) footer() string {
 		return " " + titleStyle.Render(m.note)
 	}
 	if m.files.id != "" && m.diff.id != "" {
-		return keys("↑↓", "next file", "ctrl+u ctrl+d", "scroll diff", "d esc", "back to files")
+		return keys("↑↓", "scroll", "←→", "previous / next file", "esc", "back to the list")
 	}
 	if m.files.id != "" {
-		return keys("↑↓", "choose a file", "enter d", "its diff", "e esc", "back to details", "r", "reply")
+		return keys("↑↓", "choose a file", "enter", "open it", "esc", "back to details", "r", "reply")
 	}
 	if m.diff.id != "" {
 		return keys("ctrl+u ctrl+d", "scroll diff", "d esc", "close diff", "↑↓", "select", "enter", "open")
@@ -769,6 +769,14 @@ func (m *model) diffBox(p *Pane, w, h int) []string {
 	}
 	if m.diff.path != "" {
 		title = "diff " + p.Target + " · " + m.diff.path
+		if fv := m.files; fv.id == p.ID && fv.cur < len(fv.list) {
+			f := fv.list[fv.cur]
+			verb := "diff"
+			if f.State == stateOutside || f.State == stateIgnored {
+				verb = "file"
+			}
+			title = fmt.Sprintf("%s %s · %d/%d · %s", verb, p.Target, fv.cur+1, len(fv.list), m.diff.path)
+		}
 	}
 	lines := m.diff.lines
 	if lines == nil {
@@ -1193,7 +1201,7 @@ var helpRows = [][2]string{
 	{"space", "mark sessions; r then sends one reply to all marked (esc clears)"},
 	{"d", "diff of the session's changes in the preview (d or esc closes)"},
 	{"s", "the screen preview over the whole detail pane (s or esc goes back)"},
-	{"e", "the session's changed files; enter or d shows one file's diff, ↑↓ flips files"},
+	{"e", "the session's files: ↑↓ choose, enter opens one (↑↓ scroll, ←→ next file, esc back)"},
 	{"R", "review the session's changes in tuicr; comments go to the composer"},
 	{"n", "jump to the next session waiting on you"},
 	{"a", "mark seen: quiet a waiting session until it changes"},

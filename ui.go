@@ -313,7 +313,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.files, m.note = filesView{}, "files: "+msg.err.Error()
 			return m, nil
 		}
-		m.files.list, m.files.loaded = msg.list, true
+		m.files.load(msg.list)
 		return m, nil
 	case diffMsg:
 		if msg.id != m.diff.id || msg.path != m.diff.path {

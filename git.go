@@ -179,9 +179,7 @@ func headBranch(gitdir string) string {
 func (c *gitCache) sessionRepos(path string, files []string, now time.Time) []*GitInfo {
 	var repos []*GitInfo
 	for _, f := range slices.Backward(files) {
-		if !filepath.IsAbs(f) {
-			f = filepath.Join(path, f)
-		}
+		f = editedPath(f, path)
 		r := c.toplevel(filepath.Dir(f), now)
 		if r.top == "" {
 			continue

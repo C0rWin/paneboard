@@ -250,6 +250,14 @@ var demoUntracked = map[string][]string{
 	"%5": {"docs/img/first-login.png"},
 }
 
+// demoElsewhere are files a session edited that git has no diff for, by state.
+var demoElsewhere = map[string][]fileEntry{
+	"%6": {
+		{Path: "~/notes/vpc-import-plan.md", State: stateOutside},
+		{Path: "~/src/infra-old/staging/main.tf", State: stateGone},
+	},
+}
+
 // demoHunks are invented changes by file type, removed lines first.
 var demoHunks = map[string][2][]string{
 	".go":   {{"\treturn nil, fmt.Errorf(\"lookup: %w\", err)"}, {"\tif errors.Is(err, sql.ErrNoRows) {", "\t\treturn nil, ErrNotFound", "\t}", "\treturn nil, fmt.Errorf(\"lookup %s: %w\", id, err)"}},
@@ -323,21 +331,29 @@ func (d *demoBackend) files(p Pane) ([]fileEntry, error) {
 	}
 	var out []fileEntry
 	for i, f := range demoRel(p) {
-		h, state := demoHunk(f), "committed"
+		h, state := demoHunk(f), stateCommitted
 		if i < 2 {
-			state = "modified"
+			state = stateModified
 		}
 		out = append(out, fileEntry{Repo: p.Path, Base: diffBase(p.Git), Path: f, Added: len(h[1]), Deleted: len(h[0]), State: state})
 	}
 	for _, f := range demoUntracked[p.ID] {
-		out = append(out, fileEntry{Repo: p.Path, Path: f, Added: 3, State: "new"})
+		out = append(out, fileEntry{Repo: p.Path, Path: f, Added: 3, State: stateNew})
 	}
+	out = append(out, demoElsewhere[p.ID]...)
 	markOverlaps(out, p.Overlap)
 	return out, nil
 }
 
 func (d *demoBackend) fileDiff(f fileEntry) (string, error) {
-	if f.State == "new" {
+	switch f.State {
+	case stateGone:
+		return "this file no longer exists: deleted, moved, or its worktree was removed", nil
+	case stateOutside:
+		return "# Importing the staging VPC\n\n1. terraform import the VPC and subnets\n" +
+			"2. plan must show no changes\n3. then move the NAT gateway", nil
+	}
+	if f.State == stateNew {
 		c := demoColor
 		return strings.Join([]string{c("1", "diff --git a/"+f.Path+" b/"+f.Path), c("1", "new file mode 100644"),
 			c("1", "--- /dev/null"), c("1", "+++ b/"+f.Path), c("36", "@@ -0,0 +1,3 @@"),
