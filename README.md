@@ -43,9 +43,15 @@ Branch, worktree, commits ahead and behind, the pull request with its checks and
 
 ### Every file the session changed
 
-`e` lists the files the session changed, committed or not, with their line counts, in every repository and worktree it touched. The files git has no diff for come after them: already merged or reverted, ignored, outside any repository (shown as they are now), or deleted along with their worktree. `enter` opens one file: `↑↓` move a line cursor, `c` comments on that line and `←→` step to the previous or next file without leaving it. Comments pile up across the session's files and survive a restart; `r` puts them all in the reply to the session, each with the code it is about, and sending clears them. `R` opens the highlighted file in tuicr instead, at the cursor's line. A file another agent is editing too is marked.
+`e` lists the files the session changed, committed or not, with their line counts, in every repository and worktree it touched. The files git has no diff for come after them: already merged or reverted, ignored, outside any repository (shown as they are now), or deleted along with their worktree. `enter` opens one file, and `←→` step to the previous or next file without leaving it. A file another agent is editing too is marked.
 
-![The session's files, a comment on one line, and the comments in the reply](docs/files.gif)
+![The session's files, one file's diff and a file two agents are editing](docs/files.gif)
+
+### Comments on files, sent to the agent
+
+In a file opened from `e`, `↑↓` move a line cursor and `c` comments on that line, a removed one included; `c` again edits the comment and an empty one deletes it. Comments pile up across the session's files and survive a restart, counted in the list and the detail pane. `r` puts them all in the reply to the session, each with the line's code, so the agent knows exactly what you mean; sending clears them. `R` opens the highlighted file in tuicr instead, at the cursor's line, and its comments join the same reply.
+
+![Commenting on lines in two files, then sending the comments to the session](docs/comments.gif)
 
 ### One reply to several sessions
 
