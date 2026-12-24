@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- A pane opened next to another agent of the same kind in the same directory no longer shows its neighbor's transcript before it writes its own (pi, Codex, opencode, Gemini).
+- Linux packages: `.deb`, `.rpm`, `.apk` and Arch `.pkg.tar.zst` for amd64 and arm64, depending on tmux; signed like the archives.
+
 ## 0.4.2
 
 - Release archives, their SBOMs and `checksums.txt` are signed with cosign (keyless, via the release workflow) and carry GitHub build provenance; the README shows how to verify a download.

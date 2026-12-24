@@ -29,6 +29,22 @@ release:
     owner: c0rwin
     name: paneboard
 
+nfpms:
+  - package_name: paneboard
+    file_name_template: "{{ .ConventionalFileName }}"
+    homepage: https://github.com/C0rWin/paneboard
+    maintainer: Artem Barger <artem@bargr.net>
+    description: An inbox for the coding agents running in your tmux.
+    license: MIT
+    formats: [deb, rpm, apk, archlinux]
+    dependencies: [tmux]
+    recommends: [git]
+    contents:
+      - src: LICENSE
+        dst: /usr/share/licenses/paneboard/LICENSE
+      - src: README.md
+        dst: /usr/share/doc/paneboard/README.md
+
 checksum:
   name_template: checksums.txt
 

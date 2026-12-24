@@ -62,10 +62,19 @@ go install github.com/c0rwin/paneboard@latest
 
 or grab a binary from [Releases](https://github.com/c0rwin/paneboard/releases) (macOS and Linux, amd64 and arm64).
 
+On Linux, Releases also has packages that pull in tmux for you (amd64 and arm64; pick the file for your architecture):
+
+```sh
+sudo apt install ./paneboard_<version>_amd64.deb                 # Debian, Ubuntu
+sudo dnf install ./paneboard-<version>-1.x86_64.rpm              # Fedora, RHEL
+sudo apk add --allow-untrusted ./paneboard_<version>_x86_64.apk  # Alpine
+sudo pacman -U ./paneboard-<version>-1-x86_64.pkg.tar.zst        # Arch
+```
+
 <details>
 <summary>Verifying a release download</summary>
 
-Every archive, its SBOM (`*.sbom.json`) and `checksums.txt` are signed with [cosign](https://github.com/sigstore/cosign) by the release workflow, without a long-lived key; the signature bundle sits next to each file as `*.sigstore.json`. To check an archive:
+Every archive and Linux package, each archive's SBOM (`*.sbom.json`) and `checksums.txt` are signed with [cosign](https://github.com/sigstore/cosign) by the release workflow, without a long-lived key; the signature bundle sits next to each file as `*.sigstore.json`. To check an archive:
 
 ```sh
 cosign verify-blob \
@@ -75,7 +84,7 @@ cosign verify-blob \
   paneboard_0.4.2_darwin_arm64.tar.gz
 ```
 
-The archives also carry GitHub build provenance, which needs only `gh`:
+Archives and packages also carry GitHub build provenance, which needs only `gh`:
 
 ```sh
 gh attestation verify paneboard_0.4.2_darwin_arm64.tar.gz -R C0rWin/paneboard
@@ -222,7 +231,7 @@ Run `kitten quick-access-terminal` once, then assign a shortcut to "Quick access
 
 ## Known limitations
 
-- pi, Codex, opencode and Gemini do not keep their transcript open, so paneboard matches it by working directory and start time. Until a freshly started session writes its first message, it can show the transcript of another session in the same directory.
+- pi, Codex, opencode and Gemini do not keep their transcript open, so paneboard matches it by working directory and start time, sharing a directory's sessions among the panes running there. A session started after a second pane opened in the same directory counts as that pane's, and an agent started outside tmux in the same directory can be mistaken for a pane's.
 - Gemini CLI before the chat-recording releases (e.g. 0.1.x) writes no session file; paneboard then shows only the pane.
 - opencode 1.x databases are not read.
 
