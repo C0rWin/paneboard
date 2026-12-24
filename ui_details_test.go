@@ -361,3 +361,46 @@ func TestScreenPreviewKeepsItsRows(t *testing.T) {
 		t.Errorf("ctrl+u should go back half the screen box (%d rows): scroll %d", rows, m.scroll)
 	}
 }
+
+// TestSessionSectionShowsEveryLineWithRoom: with room to spare SESSION keeps every line,
+// the pace and unrecognized-records lines included; only a cramped pane shortens it.
+func TestSessionSectionShowsEveryLineWithRoom(t *testing.T) {
+	m := &model{agentsOnly: true, be: newDemo(time.Now())}
+	m.reload()
+	m.Update(tea.WindowSizeMsg{Width: 240, Height: 80})
+	checked := 0
+	for i := range m.view {
+		m.cur = i
+		m.syncSel()
+		m.Update(m.previewCmd()())
+		s := m.selected().Sess
+		if s == nil || len(s.Limits) == 0 {
+			continue
+		}
+		s.Unknown = []Unknown{{Type: "turn_context_v2", Count: 3}}
+		want := sessionLines(s, time.Now())
+		got := 0
+		lines := m.detailLines(140, 77)
+		for j, l := range lines {
+			if strings.TrimSpace(ansi.Strip(l)) != "SESSION" {
+				continue
+			}
+			for _, r := range lines[j+1:] {
+				if strings.TrimSpace(ansi.Strip(r)) == "" {
+					break
+				}
+				got++
+			}
+		}
+		if got != len(want) {
+			t.Errorf("%s: SESSION shows %d of its %d lines", m.selected().Target, got, len(want))
+		}
+		if !strings.Contains(ansi.Strip(strings.Join(lines, "\n")), `unrecognized records: "turn_context_v2" ×3`) {
+			t.Errorf("%s: the unrecognized-records line is missing", m.selected().Target)
+		}
+		checked++
+	}
+	if checked == 0 {
+		t.Fatal("no demo session with rate limits to check")
+	}
+}

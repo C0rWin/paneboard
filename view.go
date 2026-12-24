@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -534,8 +535,8 @@ const screenMinRows = 8
 // sectionLimits caps the session sections above the screen preview; todos < 0 drops PROGRESS.
 type sectionLimits struct{ session, request, todos, reply, files int }
 
-// fullSections is what the sections show when there is room.
-var fullSections = sectionLimits{session: 3, request: 3, todos: 5, reply: 6, files: 8}
+// fullSections is what the sections show when there is room: every SESSION line, the rest capped.
+var fullSections = sectionLimits{session: math.MaxInt, request: 3, todos: 5, reply: 6, files: 8}
 
 // sectionTrims shrink the sections in turn, least useful first, until the screen fits under them.
 // The agent's reply keeps a line to the end: it is what the screen alone doesn't say.
