@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The screen preview keeps at least a third of the detail pane (8 rows or more) instead of being pushed off it: the sections above shrink in turn, files first and the agent's reply last, down to one line. `s` shows the screen over the whole detail pane, and `ctrl+u` `ctrl+d` page through it by half its height (#1).
+
 ## 0.5.0
 
 - A new status, unknown: when a CLI update changes its transcript format and paneboard can no longer read most of it, the pane says so, naming the record types it didn't recognize and the CLI version, instead of showing a guessed "working" or "stuck". A transcript that can't be read at all does the same. `paneboard doctor` lists unrecognized records for bug reports.

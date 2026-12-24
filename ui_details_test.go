@@ -298,3 +298,66 @@ func TestDemoViewRenders(t *testing.T) {
 		t.Error("moving the selection closes the diff")
 	}
 }
+
+// screenRowsShown counts the rows inside the screen box of a rendered view, -1 without one.
+func screenRowsShown(view string) int {
+	top := -1
+	for i, l := range strings.Split(ansi.Strip(view), "\n") {
+		switch {
+		case top < 0 && strings.Contains(l, "╭─ screen"):
+			top = i
+		case top >= 0 && strings.HasSuffix(strings.TrimRight(l, " "), "╯"):
+			// The box's own bottom border; agents draw ╰ inside their screens too.
+			return i - top - 1
+		}
+	}
+	return -1
+}
+
+// TestScreenPreviewKeepsItsRows: long sessions shrink their sections instead of pushing the
+// screen off the pane, s gives the screen the whole pane, and ctrl+u pages by half of it (#1).
+func TestScreenPreviewKeepsItsRows(t *testing.T) {
+	m := &model{agentsOnly: true, be: newDemo(time.Now())}
+	m.reload()
+	m.Update(tea.WindowSizeMsg{Width: 160, Height: 38})
+	press := func(k tea.KeyMsg) { m.Update(k) }
+	for i := range m.view {
+		m.cur = i
+		m.syncSel()
+		m.Update(m.previewCmd()())
+		p := m.selected()
+		view := m.View()
+		if want, got := min(screenMinRows, len(m.preview.lines)), screenRowsShown(view); got < want {
+			t.Errorf("%s: screen shows %d rows, want at least %d", p.Target, got, want)
+		}
+		if s := p.Sess; s != nil {
+			if !strings.Contains(ansi.Strip(view), "SESSION") {
+				t.Errorf("%s: the session section should stay above the screen", p.Target)
+			}
+			if s.LastText != "" && !s.LastTextAt.Before(s.GoalAt) && !strings.Contains(ansi.Strip(view), "AGENT REPLY") {
+				t.Errorf("%s: the agent's reply should keep a line above the screen", p.Target)
+			}
+		}
+
+		press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
+		view = m.View()
+		if got := screenRowsShown(view); got != len(m.preview.lines) {
+			t.Errorf("%s: s should show the whole screen (%d rows), got %d", p.Target, len(m.preview.lines), got)
+		}
+		if strings.Contains(ansi.Strip(view), "AGENT REPLY") {
+			t.Errorf("%s: s should leave the detail pane to the screen", p.Target)
+		}
+		press(tea.KeyMsg{Type: tea.KeyEsc})
+		if m.screenFull {
+			t.Fatalf("%s: esc should go back to the details", p.Target)
+		}
+	}
+
+	m.scroll = 0
+	m.View()
+	rows := m.screenRows
+	press(tea.KeyMsg{Type: tea.KeyCtrlU})
+	if rows < 2 || m.scroll != rows/2 {
+		t.Errorf("ctrl+u should go back half the screen box (%d rows): scroll %d", rows, m.scroll)
+	}
+}
