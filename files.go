@@ -381,6 +381,28 @@ func (m *model) toggleFiles() tea.Cmd {
 // the arrows pick a file; in a file's diff they scroll it and ←→ step to the next file.
 func (m *model) updateFiles(k string) (bool, tea.Cmd) {
 	page := max(m.h/2, 1)
+	switch k {
+	case "R":
+		return true, m.reviewFile()
+	case "c":
+		if m.diff.id == "" {
+			m.note = "open a file with enter, then c comments on the highlighted line"
+			return true, nil
+		}
+		if m.commentable() {
+			return true, m.startComment()
+		}
+		m.note = "nothing to comment on here"
+		return true, nil
+	}
+	if m.commentable() {
+		moves := map[string]int{"up": -1, "k": -1, "down": 1, "j": 1, "pgup": -page, "pgdown": page,
+			"home": -len(m.diff.refs), "g": -len(m.diff.refs), "end": len(m.diff.refs), "G": len(m.diff.refs)}
+		if d, ok := moves[k]; ok {
+			m.moveCursor(d)
+			return true, nil
+		}
+	}
 	if m.diff.id != "" {
 		switch k {
 		case "up", "k":
@@ -455,11 +477,12 @@ func (m *model) openFileDiff() tea.Cmd {
 	}
 	f := m.files.list[m.files.cur]
 	id, label := m.files.id, m.files.label(f)
-	m.diff, m.diffTop = diffMsg{id: id, path: label}, 0
+	m.diff, m.diffTop, m.diffCur = diffMsg{id: id, path: label}, 0, 0
 	be := m.be
 	return func() tea.Msg {
 		text, err := be.fileDiff(f)
-		return diffMsg{id: id, path: label, lines: diffLines(text), err: err}
+		lines := diffLines(text)
+		return diffMsg{id: id, path: label, lines: lines, refs: lineRefs(lines, f.State), err: err}
 	}
 }
 
@@ -484,6 +507,9 @@ func (m *model) filesBox(p *Pane, w, h int) []string {
 		}
 	}
 	title += fmt.Sprintf(" · %s · +%d −%d", countWord(len(fv.list), "file"), adds, dels)
+	if n := len(m.notes[reviewKey(p)]); n > 0 {
+		title += " · ● " + countWord(n, "comment")
+	}
 	if fv.cur < fv.top {
 		fv.top = fv.cur
 	}
@@ -508,6 +534,10 @@ func (m *model) filesBox(p *Pane, w, h int) []string {
 		width, cw = max(width, ansi.StringWidth(fv.label(f))), max(cw, ansi.StringWidth(plain))
 	}
 	width = min(width, max(w-24-cw, 10))
+	noted := map[string]int{}
+	for _, n := range m.notes[reviewKey(p)] {
+		noted[n.File]++
+	}
 	stateStyle := map[string]lipgloss.Style{
 		stateModified: lipgloss.NewStyle().Foreground(statusColor[StNeed]),
 		stateNew:      lipgloss.NewStyle().Foreground(statusColor[StWorking]),
@@ -528,6 +558,9 @@ func (m *model) filesBox(p *Pane, w, h int) []string {
 			st = dimStyle
 		}
 		row := mark + style.Render(path) + "  " + styled + strings.Repeat(" ", cw-ansi.StringWidth(plain)) + "  " + st.Render(f.State)
+		if n := noted[notePath(f, p.Path)]; n > 0 {
+			row += lipgloss.NewStyle().Foreground(cAccent).Render(fmt.Sprintf("  ● %d", n))
+		}
 		if f.Overlap {
 			row += lipgloss.NewStyle().Foreground(statusColor[StNeed]).Render("  ⚠ also edited elsewhere")
 		}

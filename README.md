@@ -43,9 +43,9 @@ Branch, worktree, commits ahead and behind, the pull request with its checks and
 
 ### Every file the session changed
 
-`e` lists the files the session changed, committed or not, with their line counts, in every repository and worktree it touched. The files git has no diff for come after them: already merged or reverted, ignored, outside any repository (shown as they are now), or deleted along with their worktree. `enter` opens one file, `↑↓` scroll it and `←→` step to the previous or next file without leaving it. A file another agent is editing too is marked.
+`e` lists the files the session changed, committed or not, with their line counts, in every repository and worktree it touched. The files git has no diff for come after them: already merged or reverted, ignored, outside any repository (shown as they are now), or deleted along with their worktree. `enter` opens one file: `↑↓` move a line cursor, `c` comments on that line and `←→` step to the previous or next file without leaving it. Comments pile up across the session's files and survive a restart; `r` puts them all in the reply to the session, each with the code it is about, and sending clears them. `R` opens the highlighted file in tuicr instead, at the cursor's line. A file another agent is editing too is marked.
 
-![The session's files, one file's diff and a file two agents are editing](docs/files.gif)
+![The session's files, a comment on one line, and the comments in the reply](docs/files.gif)
 
 ### One reply to several sessions
 
@@ -175,7 +175,8 @@ The feature then says why it is off (`R` shows "review is off: tuicr is disabled
 | `a` | mark seen: mute a waiting session until it changes |
 | `z` | snooze a session (`30m`, `2h`, minutes); `z` again wakes it |
 | `d` | the session's diff since it started; `d` or `esc` closes it |
-| `e` | the session's changed files; `↑↓` pick one, `enter` opens its diff, where `↑↓` scroll and `←→` step through the files; `esc` steps back |
+| `e` | the session's changed files; `↑↓` pick one, `enter` opens its diff, where `↑↓` move the line cursor and `←→` step through the files; `R` opens the file in tuicr; `esc` steps back |
+| `c` | in a file opened from `e`, comment on the cursor's line (an empty comment deletes it); `r` sends every comment with the reply |
 | `s` | the pane preview over the whole detail pane, to follow what the agent prints; `s` or `esc` goes back |
 | `R` | review the session's changes in [tuicr](https://tuicr.dev/) (needs `git` and `tuicr`); your comments open in the reply composer for the agent, a long review goes to a file the agent reads. A session that edited several repositories or worktrees asks which one first; later rounds offer only what is new |
 | `/` | filter by task, request, reply, path or status |

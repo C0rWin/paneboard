@@ -24,15 +24,24 @@ Type "e" Sleep 2500ms
 Down Sleep 600ms
 Down Sleep 600ms
 Down Sleep 1s
-Enter Sleep 2500ms
+Enter Sleep 2000ms
+# Comment on a line; comments pile up across files until you send them.
+Down Sleep 500ms
+Down Sleep 500ms
+Type "c" Sleep 400ms
+Type "Why a variable? Staging never changes this range." Sleep 300ms
+Enter Sleep 2000ms
 # Step through the next files without leaving the diff.
-Right Sleep 1800ms
-Right Sleep 1800ms
+Right Sleep 1500ms
+Right Sleep 1500ms
 Escape Sleep 1200ms
 # Files git has no diff for: one outside the repository shows as it is.
 Type "G" Sleep 800ms
 Up Sleep 800ms
-Enter Sleep 2500ms
+Enter Sleep 2000ms
+# r puts every comment in the reply to the session.
+Type "r" Sleep 3500ms
+Escape Sleep 800ms
 Escape Sleep 800ms
 Escape Sleep 800ms
 Escape Sleep 600ms

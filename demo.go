@@ -488,6 +488,9 @@ func (d *demoBackend) collectReview(reviewJob) (reviewResult, error) {
 }
 func (d *demoBackend) reviews() (reviewStore, error)        { return reviewStore{}, nil }
 func (d *demoBackend) saveReview(string, reviewRound) error { return nil }
+func (d *demoBackend) writeReview(string, string) error     { return nil }
+func (d *demoBackend) notes() (noteStore, error)            { return noteStore{}, nil }
+func (d *demoBackend) saveNotes(string, []fileNote) error   { return nil }
 
 // demoAdapter stands in for the real adapters in the reply flow; the demo only needs approvals.
 type demoAdapter struct{ name string }

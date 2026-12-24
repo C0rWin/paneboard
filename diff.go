@@ -12,6 +12,7 @@ type diffMsg struct {
 	id    string
 	path  string // the file, "" for the whole session
 	lines []string
+	refs  []lineRef // a file's line per row, nil when no row is one
 	err   error
 }
 

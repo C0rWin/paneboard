@@ -207,7 +207,7 @@ func (m *model) composeReview(msg reviewMsg) tea.Cmd {
 	m.reply = replyCtx{id: p.ID, target: p.Target, adapter: a, review: &msg.res, reviewKey: msg.job.key}
 	m.mode = modeReply
 	m.ta.Reset()
-	m.ta.SetValue(msg.res.prefill)
+	m.ta.SetValue(m.withNotes(p, msg.res.prefill))
 	return tea.Batch(m.ta.Focus(), m.previewCmd())
 }
 

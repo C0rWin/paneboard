@@ -26,6 +26,7 @@ const (
 	modeSnooze
 	modeReviewChoice
 	modeReviewRepo
+	modeComment
 )
 
 var statusLabel = map[Status]string{
@@ -70,7 +71,10 @@ type model struct {
 	be         backend
 	diff       diffMsg // shown in place of the screen while diff.id is selected
 	diffTop    int     // first diff line on screen
+	diffCur    int     // a file's diff in e: the row c comments on
 	files      filesView
+	notes      noteStore // comments written in e, per session, until sent
+	noteFor    fileNote  // the line the comment input is for
 	reviews    reviewStore
 	review     reviewChoice
 	marked     map[string]bool // pane IDs marked with space for one reply to all of them
@@ -98,6 +102,9 @@ type backend interface {
 	collectReview(job reviewJob) (reviewResult, error)
 	reviews() (reviewStore, error)
 	saveReview(key string, r reviewRound) error
+	writeReview(path, text string) error
+	notes() (noteStore, error)
+	saveNotes(key string, list []fileNote) error
 }
 
 type liveBackend struct{}
@@ -147,6 +154,9 @@ func runModel(be backend) error {
 	var err error
 	if m.reviews, err = be.reviews(); err != nil {
 		m.note = "reviews: " + err.Error()
+	}
+	if m.notes, err = be.notes(); err != nil {
+		m.note = "comments: " + err.Error()
 	}
 	m.reload()
 	res, err := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion()).Run()
@@ -281,6 +291,10 @@ func (m *model) page() int {
 
 // scrollPreview moves the screen preview into scrollback; d > 0 goes back in history.
 func (m *model) scrollPreview(d int) tea.Cmd {
+	if m.commentable() {
+		m.moveCursor(-d)
+		return nil
+	}
 	if m.diff.id != "" {
 		m.diffTop = max(m.diffTop-d, 0)
 		return nil
@@ -324,6 +338,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.diff = msg
+		if msg.refs != nil {
+			m.diffCur = firstRef(msg.refs)
+		}
 		return m, nil
 	case reviewExitMsg:
 		if msg.err != nil {
@@ -356,7 +373,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		switch m.mode {
-		case modeFilter, modeSearchInput, modeSnooze:
+		case modeFilter, modeSearchInput, modeSnooze, modeComment:
 			return m.updateInput(msg)
 		case modeResults:
 			return m.updateResults(msg)
@@ -373,7 +390,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) startInput(mode uiMode, value string) tea.Cmd {
-	m.mode, m.note = mode, ""
+	m.mode, m.note, m.in.Width = mode, "", 0
 	m.in.SetValue(value)
 	m.in.CursorEnd()
 	return m.in.Focus()
@@ -587,6 +604,10 @@ func (m *model) updateInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		mode := m.mode
 		m.mode = modeList
 		m.in.Blur()
+		if mode == modeComment {
+			m.saveComment(value)
+			return m, nil
+		}
 		if mode == modeSearchInput && value != "" {
 			m.note = fmt.Sprintf("searching for %q…", value)
 			return m, searchPanes(m.be, value, m.st.Panes)

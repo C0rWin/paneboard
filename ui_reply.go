@@ -30,6 +30,7 @@ type replyCtx struct {
 	draft       bool   // composer was prefilled with text already typed in the pane
 	review      *reviewResult
 	reviewKey   string
+	notesKey    string   // the session whose comments from e the text carries, cleared on send
 	many        []string // pane IDs of a reply to every marked session
 }
 
@@ -78,11 +79,13 @@ func (m *model) startReply() tea.Cmd {
 		return m.previewCmd()
 	}
 	m.ta.Reset()
-	if text, suggestion := m.be.input(a, p.ID); suggestion {
-		m.reply.suggestion = text
-	} else if text != "" {
+	text, suggestion := m.be.input(a, p.ID)
+	if suggestion {
+		m.reply.suggestion, text = text, ""
+	}
+	m.reply.draft = text != ""
+	if text = m.withNotes(p, text); text != "" {
 		m.ta.SetValue(text)
-		m.reply.draft = true
 	}
 	return m.ta.Focus()
 }
@@ -195,10 +198,15 @@ func (m *model) updateReply(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		err := m.be.send(r.adapter, r.id, text)
-		review, key := r.review, r.reviewKey
+		review, key, notesKey := r.review, r.reviewKey, r.notesKey
 		m.finishReply(err, "sent to "+r.target, action{Kind: "reply", Text: text})
 		if err == nil && review != nil {
 			m.recordReview(key, review.round)
+		}
+		if err == nil && notesKey != "" {
+			if err := m.setNotes(notesKey, nil); err != nil {
+				m.note += " (comments: " + err.Error() + ")"
+			}
 		}
 		return m, m.previewCmd()
 	case k == "tab" && r.suggestion != "" && m.ta.Value() == "":

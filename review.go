@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -18,23 +19,41 @@ const (
 	reviewPickSlack    = 2 * time.Second
 )
 
-// reviewRange is what tuicr shows: Commits commits after Base, plus the working tree when Work.
+// reviewRange is what tuicr shows: Commits commits after Base, plus the working tree when Work,
+// limited to Path; or File alone as it is now. Line is where its cursor starts.
 type reviewRange struct {
 	Base    string
 	Commits int
 	Work    bool
+	Path    string // relative to the checkout
+	File    string // absolute; a file reviewed as it is, without a diff
+	Line    int
 }
 
 func (r reviewRange) args() []string {
 	var a []string
-	if r.Commits > 0 {
-		a = append(a, "-r", r.Base+"..HEAD")
+	switch {
+	case r.File != "":
+		a = append(a, "--file", r.File)
+	default:
+		if r.Commits > 0 {
+			a = append(a, "-r", r.Base+"..HEAD")
+		}
+		if r.Work {
+			a = append(a, "-w")
+		}
+		if r.Path != "" {
+			a = append(a, "-p", r.Path)
+		}
 	}
-	if r.Work {
-		a = append(a, "-w")
+	if r.Line > 0 {
+		a = append(a, "--line", strconv.Itoa(r.Line))
 	}
 	return a
 }
+
+// scope is the file a review is limited to, "" for the whole range.
+func (r reviewRange) scope() string { return cmp.Or(r.File, r.Path) }
 
 // oldRev is the revision the old side of the diff comes from.
 func (r reviewRange) oldRev() string {
@@ -45,6 +64,9 @@ func (r reviewRange) oldRev() string {
 }
 
 func (r reviewRange) String() string {
+	if r.File != "" {
+		return "the file " + shortPath(r.File)
+	}
 	var parts []string
 	if r.Commits > 0 {
 		parts = append(parts, plural(r.Commits, "commit")+" since "+shortRev(r.Base))
@@ -52,7 +74,11 @@ func (r reviewRange) String() string {
 	if r.Work {
 		parts = append(parts, "uncommitted changes")
 	}
-	return strings.Join(parts, " + ")
+	s := strings.Join(parts, " + ")
+	if r.Path != "" {
+		s += " in " + r.Path
+	}
+	return s
 }
 
 // rangeSince reviews commits after base plus the dirty working tree; false when that is nothing.
@@ -88,7 +114,8 @@ type reviewRound struct {
 	Comments int       `json:"comments"`
 	IDs      []string  `json:"ids"`
 	File     string    `json:"file"`
-	Repo     string    `json:"repo,omitempty"` // checkout reviewed; a session may edit several
+	Repo     string    `json:"repo,omitempty"`  // checkout reviewed; a session may edit several
+	Scope    string    `json:"scope,omitempty"` // the one file reviewed, "" for the whole range
 }
 
 type reviewLog struct {
@@ -105,11 +132,12 @@ func reviewKey(p *Pane) string {
 	return p.Path
 }
 
-// last is the session's latest round in repo; rounds recorded without a repo match any.
+// last is the session's latest round over all of repo; rounds recorded without a repo match
+// any, and a round on one file reviewed only that file.
 func (s reviewStore) last(key, repo string) *reviewRound {
 	if l := s[key]; l != nil {
 		for i := len(l.Rounds) - 1; i >= 0; i-- {
-			if r := &l.Rounds[i]; r.Repo == repo || r.Repo == "" {
+			if r := &l.Rounds[i]; r.Scope == "" && (r.Repo == repo || r.Repo == "") {
 				return r
 			}
 		}
@@ -248,11 +276,6 @@ func buildReview(r reviewRange, cs []tuicrComment, lines fileLines) string {
 		}
 		return files[i].StartLine < files[j].StartLine
 	})
-	var b strings.Builder
-	fmt.Fprintf(&b, "Code review of your changes (%s). Address each comment, then tell me what you changed.\n", r)
-	if len(files) > 0 {
-		b.WriteString("\n")
-	}
 	cache := map[string][]string{}
 	get := func(old bool, path string) []string {
 		k := strconv.FormatBool(old) + "\x00" + path
@@ -263,9 +286,8 @@ func buildReview(r reviewRange, cs []tuicrComment, lines fileLines) string {
 		cache[k] = l
 		return l
 	}
+	items := make([]reviewItem, len(files))
 	for i, c := range files {
-		head := fmt.Sprintf("%d. ", i+1)
-		indent := strings.Repeat(" ", len(head))
 		loc := c.Path
 		if c.StartLine > 0 {
 			loc += ":" + strconv.Itoa(c.StartLine)
@@ -274,23 +296,52 @@ func buildReview(r reviewRange, cs []tuicrComment, lines fileLines) string {
 			}
 		}
 		old := c.Side == "old"
-		b.WriteString(head + "`" + loc + "`")
-		if old {
-			b.WriteString(" (before your change)")
-		}
-		b.WriteString(": " + indentRest(typeTag(c)+strings.TrimSpace(c.Content), indent) + "\n")
+		items[i] = reviewItem{loc: loc, old: old, text: typeTag(c) + strings.TrimSpace(c.Content)}
 		if c.StartLine > 0 {
-			if snip := snippet(get(old, c.Path), c.StartLine, max(c.EndLine, c.StartLine)); len(snip) > 0 {
-				b.WriteString(indent + "```\n")
-				for _, l := range snip {
-					b.WriteString(strings.TrimRight(indent+l, " \t") + "\n")
-				}
-				b.WriteString(indent + "```\n")
-			}
+			items[i].snip = snippet(get(old, c.Path), c.StartLine, max(c.EndLine, c.StartLine))
 		}
 	}
-	for _, c := range overall {
-		b.WriteString("\nOverall: " + typeTag(c) + strings.TrimSpace(c.Content) + "\n")
+	notes := make([]string, len(overall))
+	for i, c := range overall {
+		notes[i] = typeTag(c) + strings.TrimSpace(c.Content)
+	}
+	return layoutReview(fmt.Sprintf("Code review of your changes (%s). Address each comment, then tell me what you changed.", r), items, notes)
+}
+
+// reviewItem is one comment on a file: where, what it says, and the code it is about.
+type reviewItem struct {
+	loc  string // path, path:line or path:start-end
+	old  bool   // about the code before the change
+	text string
+	snip []string
+}
+
+// layoutReview is the text the agent gets: intro, the numbered file comments with their code,
+// then the overall ones.
+func layoutReview(intro string, items []reviewItem, overall []string) string {
+	var b strings.Builder
+	b.WriteString(intro + "\n")
+	if len(items) > 0 {
+		b.WriteString("\n")
+	}
+	for i, it := range items {
+		head := fmt.Sprintf("%d. ", i+1)
+		indent := strings.Repeat(" ", len(head))
+		b.WriteString(head + "`" + it.loc + "`")
+		if it.old {
+			b.WriteString(" (before your change)")
+		}
+		b.WriteString(": " + indentRest(it.text, indent) + "\n")
+		if len(it.snip) > 0 {
+			b.WriteString(indent + "```\n")
+			for _, l := range it.snip {
+				b.WriteString(strings.TrimRight(indent+l, " \t") + "\n")
+			}
+			b.WriteString(indent + "```\n")
+		}
+	}
+	for _, o := range overall {
+		b.WriteString("\nOverall: " + o + "\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -444,7 +495,7 @@ func (liveBackend) collectReview(job reviewJob) (reviewResult, error) {
 	for i, c := range cs {
 		ids[i] = c.ID
 	}
-	round := reviewRound{Head: job.head, Base: job.rng.Base, At: now, Comments: len(cs), IDs: ids, File: file}
+	round := reviewRound{Head: job.head, Base: job.rng.Base, At: now, Comments: len(cs), IDs: ids, File: file, Scope: job.rng.scope()}
 	return reviewResult{text: text, prefill: prefill, round: round}, nil
 }
 

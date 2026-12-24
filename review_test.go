@@ -429,6 +429,62 @@ func TestReviewFlow(t *testing.T) {
 	}
 }
 
+// TestReviewFile: R in e opens tuicr on the highlighted file alone, at the cursor's line once
+// its diff is open, and on a file git has no diff for as it is now.
+func TestReviewFile(t *testing.T) {
+	f := &reviewFake{demoBackend: newDemo(time.Now()), head: "h1"}
+	m := &model{agentsOnly: true, be: f, reviews: reviewStore{}, ta: newComposer()}
+	m.reload()
+	m.Update(tea.WindowSizeMsg{Width: 200, Height: 60})
+	for i, pi := range m.view {
+		if m.st.Panes[pi].ID == "%6" {
+			m.cur = i
+		}
+	}
+	m.syncSel()
+	p := *m.selected()
+	key := func(k string) tea.Cmd {
+		_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)})
+		return cmd
+	}
+	special := func(k tea.KeyType) tea.Cmd {
+		_, cmd := m.Update(tea.KeyMsg{Type: k})
+		return cmd
+	}
+	m.Update(key("e")())
+	f.repos = map[string]*GitInfo{m.files.list[0].Repo: p.Git}
+	last := func() string { return strings.Join(f.args[len(f.args)-1], " ") }
+
+	base := "-r " + p.Git.SessionBase + "..HEAD -w"
+	if key("R") == nil || last() != base+" -p README.md" {
+		t.Fatalf("R on a listed file should review the session's range of it, got %v (note %q)", f.args, m.note)
+	}
+	special(tea.KeyDown)
+	m.Update(special(tea.KeyEnter)())
+	special(tea.KeyDown)
+	special(tea.KeyDown)
+	if key("R"); last() != base+" -p envs/staging/backend.tf --line 11" {
+		t.Errorf("R in a diff should start at the cursor's line, got %q", last())
+	}
+	special(tea.KeyEsc)
+	special(tea.KeyEnd)
+	special(tea.KeyUp)
+	if key("R"); last() != "--file ~/notes/vpc-import-plan.md" || f.dirs[len(f.dirs)-1] != "~/notes" {
+		t.Errorf("a file outside git should be reviewed as it is, from its directory: %q in %q", last(), f.dirs[len(f.dirs)-1])
+	}
+	special(tea.KeyDown)
+	if n := len(f.args); key("R") != nil || len(f.args) != n || m.note != "this file no longer exists" {
+		t.Errorf("a removed file has nothing to review: note %q", m.note)
+	}
+
+	s := reviewStore{}
+	s.add("k", reviewRound{Head: "h1", Repo: "/r"})
+	s.add("k", reviewRound{Head: "h2", Repo: "/r", Scope: "a.go"})
+	if r := s.last("k", "/r"); r == nil || r.Head != "h1" {
+		t.Errorf("a review of one file must not move the session's last round, got %+v", r)
+	}
+}
+
 // TestReviewPicksRepo: a session that edited several checkouts asks which one to review,
 // and keeps the rounds of each apart.
 func TestReviewPicksRepo(t *testing.T) {

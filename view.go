@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -244,6 +245,12 @@ func (m *model) footer() string {
 		return keyStyle.Render(" search screens ") + " " + m.in.View() + dimStyle.Render("   enter search · esc cancel")
 	case modeSnooze:
 		return keyStyle.Render(" snooze for ") + " " + m.in.View() + dimStyle.Render("   30m, 2h or minutes · enter snooze · esc cancel")
+	case modeComment:
+		loc := m.noteFor.File + ":" + strconv.Itoa(m.noteFor.Line)
+		if m.noteFor.Old {
+			loc += " (removed)"
+		}
+		return keyStyle.Render(" "+loc+" ") + " " + m.in.View() + dimStyle.Render("   enter save · empty deletes · esc cancel")
 	case modeReply:
 		switch m.reply.kind {
 		case replyApproval:
@@ -269,11 +276,18 @@ func (m *model) footer() string {
 	if m.note != "" {
 		return " " + titleStyle.Render(m.note)
 	}
-	if m.files.id != "" && m.diff.id != "" {
-		return keys("↑↓", "scroll", "←→", "previous / next file", "esc", "back to the list")
-	}
 	if m.files.id != "" {
-		return keys("↑↓", "choose a file", "enter", "open it", "esc", "back to details", "r", "reply")
+		send := "reply"
+		if p := m.pane(m.files.id); p != nil && len(m.notes[reviewKey(p)]) > 0 {
+			send = "send " + countWord(len(m.notes[reviewKey(p)]), "comment")
+		}
+		switch {
+		case m.commentable():
+			return keys("↑↓", "line", "c", "comment", "←→", "previous / next file", "r", send, "R", "tuicr here", "esc", "back to the list")
+		case m.diff.id != "":
+			return keys("↑↓", "scroll", "←→", "previous / next file", "r", send, "esc", "back to the list")
+		}
+		return keys("↑↓", "choose a file", "enter", "open it", "R", "tuicr on it", "r", send, "esc", "back to details")
 	}
 	if m.diff.id != "" {
 		return keys("ctrl+u ctrl+d", "scroll diff", "d esc", "close diff", "↑↓", "select", "enter", "open")
@@ -616,6 +630,9 @@ func (m *model) detailLines(w, h int) []string {
 	if l := m.reviews[reviewKey(p)]; l != nil && len(l.Rounds) > 0 {
 		add(dimStyle.Render(ansi.Truncate(reviewLine(l, now), w, "…")))
 	}
+	if n := len(m.notes[reviewKey(p)]); n > 0 {
+		add(lipgloss.NewStyle().Foreground(cAccent).Render(ansi.Truncate("● "+countWord(n, "comment")+" on its files not sent yet: r sends them", w, "…")))
+	}
 	if p.Reason != "" {
 		text(plain(p.Reason), 2, lipgloss.NewStyle().Foreground(statusColor[p.Status]))
 	}
@@ -783,11 +800,57 @@ func (m *model) diffBox(p *Pane, w, h int) []string {
 		lines = []string{dimStyle.Render("running git diff…")}
 	}
 	m.diffTop = min(m.diffTop, max(len(lines)-room, 0))
-	end := min(m.diffTop+room, len(lines))
+	if !m.commentable() {
+		end := min(m.diffTop+room, len(lines))
+		if len(lines) > room {
+			title += fmt.Sprintf("  %d–%d of %d", m.diffTop+1, end, len(lines))
+		}
+		return append([]string{""}, box(title, lines[m.diffTop:end], w)...)
+	}
+	rows, end := m.cursorRows(p, lines, room, w-4)
+	if n := len(m.notes[reviewKey(p)]); n > 0 {
+		title += " · ● " + countWord(n, "comment")
+	}
 	if len(lines) > room {
 		title += fmt.Sprintf("  %d–%d of %d", m.diffTop+1, end, len(lines))
 	}
-	return append([]string{""}, box(title, lines[m.diffTop:end], w)...)
+	return append([]string{""}, box(title, rows, w)...)
+}
+
+// cursorRows lays out a file's diff with its line cursor in view and each comment under the
+// line it is on; end is the row after the last one shown.
+func (m *model) cursorRows(p *Pane, lines []string, room, w int) (rows []string, end int) {
+	notes := m.fileNotes(p)
+	height := func(i int) int { return 1 + len(notes[i]) }
+	cur := min(m.diffCur, len(lines)-1)
+	m.diffTop = min(m.diffTop, cur)
+	used := 0
+	for i := m.diffTop; i <= cur; i++ {
+		used += height(i)
+	}
+	for used > room && m.diffTop < cur {
+		used -= height(m.diffTop)
+		m.diffTop++
+	}
+	mark := lipgloss.NewStyle().Foreground(cAccent).Bold(true)
+	end = m.diffTop
+	for i := m.diffTop; i < len(lines) && len(rows) < room; i++ {
+		gutter := "  "
+		switch {
+		case i == cur:
+			gutter = mark.Render("▶ ")
+		case notes[i] != nil:
+			gutter = mark.Render("● ")
+		}
+		rows = append(rows, gutter+lines[i])
+		for _, t := range notes[i] {
+			if len(rows) < room {
+				rows = append(rows, mark.Render(ansi.Truncate("    └ "+oneLine(t), w, "…")))
+			}
+		}
+		end = i + 1
+	}
+	return rows, end
 }
 
 // ── session details ─────────────────────────────────────────────────────────
@@ -1201,7 +1264,8 @@ var helpRows = [][2]string{
 	{"space", "mark sessions; r then sends one reply to all marked (esc clears)"},
 	{"d", "diff of the session's changes in the preview (d or esc closes)"},
 	{"s", "the screen preview over the whole detail pane (s or esc goes back)"},
-	{"e", "the session's files: ↑↓ choose, enter opens one (↑↓ scroll, ←→ next file, esc back)"},
+	{"e", "the session's files: ↑↓ choose, enter opens one (↑↓ pick a line, ←→ next file), R opens it in tuicr"},
+	{"c", "in a file opened from e: comment on the highlighted line; r sends every comment to the session"},
 	{"R", "review the session's changes in tuicr; comments go to the composer"},
 	{"n", "jump to the next session waiting on you"},
 	{"a", "mark seen: quiet a waiting session until it changes"},

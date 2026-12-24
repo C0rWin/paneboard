@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Comments on files: in a file opened from `e`, `↑↓` move a line cursor and `c` comments on the line; an empty comment deletes it. Comments collect across the session's files and survive a restart, the list and the detail pane count them, and `r` adds them to the reply with the code each is about. Sending clears them.
+- `R` in `e` opens tuicr on the highlighted file alone, at the cursor's line: the session's changes to it, or the file as it is when git has no diff for it, as for a file outside any repository. A review of one file leaves "new since last review" for the whole session as it was.
+
 ## 0.6.1
 
 - `e` opens for every session that edited files, not only ones in a git repository: files outside git show their text, and files git has no diff for are listed as unchanged (merged or reverted), git-ignored, or gone (deleted, or their worktree removed).
