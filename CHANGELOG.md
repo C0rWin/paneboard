@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The screen preview keeps at least a third of the detail pane (8 rows or more) instead of being pushed off it: the sections above shrink in turn, files first and the agent's reply last, down to one line. `s` shows the screen over the whole detail pane, and `ctrl+u` `ctrl+d` page through it by half its height (#1).
+- Replying to several marked omp sessions skipped every one with an empty editor as "has a draft": newer omp closes its input box with a corner that was read as typed text. A single reply also no longer opens with that corner in the composer, and tab no longer inserts it with a suggestion.
 
 ## 0.5.0
 

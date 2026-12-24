@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
@@ -70,10 +71,20 @@ func (ompAdapter) Input(screen string) (string, bool) {
 		if !ok {
 			continue
 		}
-		text := strings.TrimSpace(ansi.Strip(rest))
+		text := ompInputText(rest)
 		return text, text != "" && strings.HasPrefix(rest, "\x1b[38;2;")
 	}
 	return "", false
+}
+
+// ompInputText is the text on the input row, without the " ─╯" that newer omp draws to close
+// the box; read as text, that corner made an empty editor look like a draft.
+func ompInputText(rest string) string {
+	s := strings.TrimRightFunc(ansi.Strip(rest), unicode.IsSpace)
+	if t, ok := strings.CutSuffix(s, "╯"); ok {
+		s = strings.TrimRight(t, "─")
+	}
+	return strings.TrimSpace(s)
 }
 
 // ApproveKeys uses the first app.approval.approve key from keybindings.yml that tmux can
