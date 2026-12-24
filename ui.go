@@ -70,6 +70,7 @@ type model struct {
 	be         backend
 	diff       diffMsg // shown in place of the screen while diff.id is selected
 	diffTop    int     // first diff line on screen
+	files      filesView
 	reviews    reviewStore
 	review     reviewChoice
 	marked     map[string]bool // pane IDs marked with space for one reply to all of them
@@ -88,6 +89,8 @@ type backend interface {
 	canJump() bool
 	adapter(name string) Adapter
 	diff(p Pane) (string, error)
+	files(p Pane) ([]fileEntry, error)
+	fileDiff(f fileEntry) (string, error)
 	reviewReady() error
 	reviewHead(dir, since string) (head string, commits int, err error)
 	repoState(dir string, since time.Time) (*GitInfo, error)
@@ -222,6 +225,9 @@ func (m *model) syncSel() {
 	if m.diff.id != "" && m.diff.id != m.selID {
 		m.diff = diffMsg{}
 	}
+	if m.files.id != "" && m.files.id != m.selID {
+		m.files = filesView{}
+	}
 }
 
 func haystack(p *Pane) string {
@@ -279,6 +285,9 @@ func (m *model) scrollPreview(d int) tea.Cmd {
 		m.diffTop = max(m.diffTop-d, 0)
 		return nil
 	}
+	if m.files.id != "" {
+		return m.moveFile(-d)
+	}
 	m.scroll = max(m.scroll+d, 0)
 	return m.previewCmd()
 }
@@ -296,8 +305,18 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case previewMsg:
 		m.preview = msg
 		return m, nil
+	case filesMsg:
+		if msg.id != m.files.id {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.files, m.note = filesView{}, "files: "+msg.err.Error()
+			return m, nil
+		}
+		m.files.list, m.files.loaded = msg.list, true
+		return m, nil
 	case diffMsg:
-		if msg.id != m.diff.id {
+		if msg.id != m.diff.id || msg.path != m.diff.path {
 			return m, nil
 		}
 		if msg.err != nil {
@@ -362,6 +381,11 @@ func (m *model) startInput(mode uiMode, value string) tea.Cmd {
 
 func (m *model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.note = ""
+	if m.files.id != "" {
+		if ok, cmd := m.updateFiles(msg.String()); ok {
+			return m, cmd
+		}
+	}
 	switch msg.String() {
 	case "q":
 		return m, tea.Quit
@@ -415,8 +439,10 @@ func (m *model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "d":
 		return m, m.toggleDiff()
 	case "s":
-		m.screenFull, m.diff = !m.screenFull, diffMsg{}
+		m.screenFull, m.diff, m.files = !m.screenFull, diffMsg{}, filesView{}
 		return m, nil
+	case "e":
+		return m, m.toggleFiles()
 	case "R":
 		return m, m.startReview()
 	case "n":

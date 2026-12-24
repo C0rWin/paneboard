@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
+- `e` lists every file the session changed, committed or not, across the repositories and worktrees it touched, with line counts, its state and a mark on files another agent edits too; `enter` shows one file's diff and `↑↓` flip through the others.
+- A repository without a commit yet no longer breaks `d`: its files show as new.
 - `paneboard report` lists the questions agents asked more than once in the period, grouped by their words (English and Russian), with the repositories and agents that asked and the answer you last sent from the dashboard. The daemon keeps each question an agent puts to you (an ask dialog, a NEED YOU or BLOCKED line, a reply ending on a question; tool approvals are left out) in `~/.local/state/paneboard/questions.jsonl`, readable only by you.
 
 ## 0.5.1

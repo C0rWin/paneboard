@@ -7,9 +7,10 @@ import (
 
 const maxDiffLines = 5000
 
-// diffMsg carries a pane's diff to the preview area.
+// diffMsg carries a pane's diff to the preview area: the whole session's, or one file's.
 type diffMsg struct {
 	id    string
+	path  string // the file, "" for the whole session
 	lines []string
 	err   error
 }
@@ -22,16 +23,32 @@ func diffBase(g *GitInfo) string {
 	return "HEAD"
 }
 
+// emptyTree is git's id for the empty tree.
+const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+// usableBase swaps HEAD for the empty tree in a repository with no commit yet, where
+// diffing against HEAD fails; everything there is new.
+func usableBase(dir, base string) string {
+	if base != "HEAD" {
+		return base
+	}
+	if _, err := runCmd(dir, "git", "rev-parse", "--verify", "-q", "HEAD"); err != nil {
+		return emptyTree
+	}
+	return base
+}
+
 // diff is the working tree against diffBase, so it holds both the session's commits and
 // what is still uncommitted.
 func (liveBackend) diff(p Pane) (string, error) {
 	if _, err := lookTool("git"); err != nil {
 		return "", err
 	}
-	dir, base := p.Path, diffBase(p.Git)
+	dir := p.Path
 	if p.Git != nil && p.Git.Root != "" {
 		dir = p.Git.Root
 	}
+	base := usableBase(dir, diffBase(p.Git))
 	stat, err := runCmd(dir, "git", "diff", "--no-ext-diff", "--stat", "--color=always", base)
 	if err != nil {
 		return "", err

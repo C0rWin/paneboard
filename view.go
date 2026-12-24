@@ -269,6 +269,12 @@ func (m *model) footer() string {
 	if m.note != "" {
 		return " " + titleStyle.Render(m.note)
 	}
+	if m.files.id != "" && m.diff.id != "" {
+		return keys("↑↓", "next file", "ctrl+u ctrl+d", "scroll diff", "d esc", "back to files")
+	}
+	if m.files.id != "" {
+		return keys("↑↓", "choose a file", "enter d", "its diff", "e esc", "back to details", "r", "reply")
+	}
 	if m.diff.id != "" {
 		return keys("ctrl+u ctrl+d", "scroll diff", "d esc", "close diff", "↑↓", "select", "enter", "open")
 	}
@@ -282,7 +288,7 @@ func (m *model) footer() string {
 	if !m.agentsOnly {
 		scope = "agents only"
 	}
-	return keys("↑↓", "select", "enter", "open", "r", "reply", "d", "diff", "s", "screen", "R", "review", "n", "next waiting", "/", "filter", "f", "search", "a", "seen", "z", "snooze", "tab", scope, "?", "help", "q", "quit")
+	return keys("↑↓", "select", "enter", "open", "r", "reply", "d", "diff", "e", "files", "s", "screen", "R", "review", "n", "next waiting", "/", "filter", "f", "search", "a", "seen", "z", "snooze", "tab", scope, "?", "help", "q", "quit")
 }
 
 // ── list ────────────────────────────────────────────────────────────────────
@@ -621,6 +627,9 @@ func (m *model) detailLines(w, h int) []string {
 	if m.diff.id == p.ID && !composing {
 		return append(out, m.diffBox(p, w, h-len(out))...)
 	}
+	if m.files.id == p.ID && !composing {
+		return append(out, m.filesBox(p, w, h-len(out))...)
+	}
 	if m.screenFull && !composing {
 		return append(out, m.screenBox(p, w, h-len(out))...)
 	}
@@ -757,6 +766,9 @@ func (m *model) diffBox(p *Pane, w, h int) []string {
 	title := "diff " + p.Target + " vs " + base
 	if p.Git != nil && p.Git.SessionBase != "" {
 		title = "diff " + p.Target + " since the session started (" + base + ")"
+	}
+	if m.diff.path != "" {
+		title = "diff " + p.Target + " · " + m.diff.path
 	}
 	lines := m.diff.lines
 	if lines == nil {
@@ -1181,6 +1193,7 @@ var helpRows = [][2]string{
 	{"space", "mark sessions; r then sends one reply to all marked (esc clears)"},
 	{"d", "diff of the session's changes in the preview (d or esc closes)"},
 	{"s", "the screen preview over the whole detail pane (s or esc goes back)"},
+	{"e", "the session's changed files; enter or d shows one file's diff, ↑↓ flips files"},
 	{"R", "review the session's changes in tuicr; comments go to the composer"},
 	{"n", "jump to the next session waiting on you"},
 	{"a", "mark seen: quiet a waiting session until it changes"},

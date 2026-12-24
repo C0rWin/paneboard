@@ -268,35 +268,82 @@ func (d *demoBackend) diff(p Pane) (string, error) {
 	if p.Sess == nil || len(p.Sess.Files) == 0 {
 		return joinDiff(diffBase(p.Git), "", "", nil), nil
 	}
-	c := func(code, s string) string { return "\x1b[" + code + "m" + s + "\x1b[0m" }
 	var stat, patch []string
 	adds, dels := 0, 0
+	files := demoRel(p)
+	for i, f := range files {
+		h := demoHunk(f)
+		adds, dels = adds+len(h[1]), dels+len(h[0])
+		stat = append(stat, fmt.Sprintf(" %-40s | %2d %s%s", f, len(h[0])+len(h[1]),
+			demoColor("32", strings.Repeat("+", len(h[1]))), demoColor("31", strings.Repeat("-", len(h[0])))))
+		patch = append(patch, demoPatch(i, f)...)
+	}
+	stat = append(stat, fmt.Sprintf(" %d files changed, %d insertions(+), %d deletions(-)", len(p.Sess.Files), adds, dels))
+	return joinDiff(diffBase(p.Git), strings.Join(stat, "\n"), strings.Join(patch, "\n"), demoUntracked[p.ID]), nil
+}
+
+func demoColor(code, s string) string { return "\x1b[" + code + "m" + s + "\x1b[0m" }
+
+// demoRel is the session's edited files relative to its directory, sorted.
+func demoRel(p Pane) []string {
 	files := make([]string, len(p.Sess.Files))
 	for i, f := range p.Sess.Files {
 		files[i] = relPath(f, p.Path)
 	}
 	slices.Sort(files)
-	for i, f := range files {
-		h, ok := demoHunks[path.Ext(f)]
-		if !ok {
-			h = demoHunks[".md"]
-		}
-		adds, dels = adds+len(h[1]), dels+len(h[0])
-		stat = append(stat, fmt.Sprintf(" %-40s | %2d %s%s", f, len(h[0])+len(h[1]),
-			c("32", strings.Repeat("+", len(h[1]))), c("31", strings.Repeat("-", len(h[0])))))
-		patch = append(patch, c("1", "diff --git a/"+f+" b/"+f), c("1", "index 3b9e0c4..8d2f1a7 100644"),
-			c("1", "--- a/"+f), c("1", "+++ b/"+f),
-			c("36", fmt.Sprintf("@@ -%d,%d +%d,%d @@", 10+i*7, len(h[0])+2, 10+i*7, len(h[1])+2)), " ")
-		for _, l := range h[0] {
-			patch = append(patch, c("31", "-"+l))
-		}
-		for _, l := range h[1] {
-			patch = append(patch, c("32", "+"+l))
-		}
-		patch = append(patch, " ")
+	return files
+}
+
+func demoHunk(f string) [2][]string {
+	if h, ok := demoHunks[path.Ext(f)]; ok {
+		return h
 	}
-	stat = append(stat, fmt.Sprintf(" %d files changed, %d insertions(+), %d deletions(-)", len(p.Sess.Files), adds, dels))
-	return joinDiff(diffBase(p.Git), strings.Join(stat, "\n"), strings.Join(patch, "\n"), demoUntracked[p.ID]), nil
+	return demoHunks[".md"]
+}
+
+// demoPatch is the colored patch of the i-th changed file.
+func demoPatch(i int, f string) []string {
+	h, c := demoHunk(f), demoColor
+	patch := []string{c("1", "diff --git a/"+f+" b/"+f), c("1", "index 3b9e0c4..8d2f1a7 100644"),
+		c("1", "--- a/"+f), c("1", "+++ b/"+f),
+		c("36", fmt.Sprintf("@@ -%d,%d +%d,%d @@", 10+i*7, len(h[0])+2, 10+i*7, len(h[1])+2)), " "}
+	for _, l := range h[0] {
+		patch = append(patch, c("31", "-"+l))
+	}
+	for _, l := range h[1] {
+		patch = append(patch, c("32", "+"+l))
+	}
+	return append(patch, " ")
+}
+
+// files invents the changed-file list: the first two still uncommitted, untracked ones new.
+func (d *demoBackend) files(p Pane) ([]fileEntry, error) {
+	if p.Sess == nil {
+		return nil, nil
+	}
+	var out []fileEntry
+	for i, f := range demoRel(p) {
+		h, state := demoHunk(f), "committed"
+		if i < 2 {
+			state = "modified"
+		}
+		out = append(out, fileEntry{Repo: p.Path, Base: diffBase(p.Git), Path: f, Added: len(h[1]), Deleted: len(h[0]), State: state})
+	}
+	for _, f := range demoUntracked[p.ID] {
+		out = append(out, fileEntry{Repo: p.Path, Path: f, Added: 3, State: "new"})
+	}
+	markOverlaps(out, p.Overlap)
+	return out, nil
+}
+
+func (d *demoBackend) fileDiff(f fileEntry) (string, error) {
+	if f.State == "new" {
+		c := demoColor
+		return strings.Join([]string{c("1", "diff --git a/"+f.Path+" b/"+f.Path), c("1", "new file mode 100644"),
+			c("1", "--- /dev/null"), c("1", "+++ b/"+f.Path), c("36", "@@ -0,0 +1,3 @@"),
+			c("32", "+id,amount,currency"), c("32", "+1001,4200,EUR"), c("32", "+1002,990,USD")}, "\n"), nil
+	}
+	return strings.Join(demoPatch(0, f.Path), "\n"), nil
 }
 
 func (d *demoBackend) state() (State, error) {

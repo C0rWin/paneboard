@@ -41,6 +41,12 @@ Branch, worktree, commits ahead and behind, the pull request with its checks and
 
 ![Git details, a session's diff and two agents editing the same file](docs/git.gif)
 
+### Every file the session changed
+
+`e` lists the files the session changed, committed or not, with their line counts, in every repository and worktree it touched. `enter` shows one file's diff, and `↑↓` flip to the next file's without leaving it. A file another agent is editing too is marked.
+
+![The session's files, one file's diff and a file two agents are editing](docs/files.gif)
+
 ### One reply to several sessions
 
 `space` marks sessions, `r` writes one message to all of them. A session with a dialog open or a half-typed draft is skipped and stays marked, so nothing gets answered by accident.
@@ -169,6 +175,7 @@ The feature then says why it is off (`R` shows "review is off: tuicr is disabled
 | `a` | mark seen: mute a waiting session until it changes |
 | `z` | snooze a session (`30m`, `2h`, minutes); `z` again wakes it |
 | `d` | the session's diff since it started; `d` or `esc` closes it |
+| `e` | the session's changed files; `↑↓` pick one, `enter` or `d` shows its diff and `↑↓` then flip files, `esc` steps back |
 | `s` | the pane preview over the whole detail pane, to follow what the agent prints; `s` or `esc` goes back |
 | `R` | review the session's changes in [tuicr](https://tuicr.dev/) (needs `git` and `tuicr`); your comments open in the reply composer for the agent, a long review goes to a file the agent reads. A session that edited several repositories or worktrees asks which one first; later rounds offer only what is new |
 | `/` | filter by task, request, reply, path or status |

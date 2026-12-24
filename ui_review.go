@@ -1,7 +1,6 @@
 package main
 
 import (
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -36,7 +35,7 @@ func (m *model) toggleDiff() tea.Cmd {
 		m.note = "no git repository at " + shortPath(p.Path)
 		return nil
 	}
-	m.diff, m.diffTop, m.screenFull = diffMsg{id: p.ID}, 0, false
+	m.diff, m.diffTop, m.screenFull, m.files = diffMsg{id: p.ID}, 0, false, filesView{}
 	be, pane := m.be, *p
 	return func() tea.Msg {
 		text, err := be.diff(pane)
@@ -56,10 +55,7 @@ func (m *model) startReview() tea.Cmd {
 		m.note = "review is off: " + err.Error()
 		return nil
 	}
-	repos := slices.Clone(p.Repos)
-	if p.Git != nil && !slices.ContainsFunc(repos, func(g *GitInfo) bool { return g.Root == p.Git.Root }) {
-		repos = append(repos, p.Git)
-	}
+	repos := sessionRepos(p)
 	switch len(repos) {
 	case 0:
 		m.note = "no git repository at " + shortPath(p.Path) + " or around the files it edited"

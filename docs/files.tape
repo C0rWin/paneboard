@@ -1,0 +1,41 @@
+# Regenerate: go build -o paneboard . && vhs docs/files.tape
+Output docs/files.gif
+
+Set Shell "bash"
+Set FontSize 15
+Set Width 1600
+Set Height 860
+Set Padding 16
+Set Theme "Dracula"
+Set TypingSpeed 45ms
+Set CursorBlink false
+
+Hide
+Type `unset NO_COLOR CI && export PATH="$PWD:$PATH" TERM=xterm-256color COLORTERM=truecolor PS1='$ ' && clear` Enter
+Show
+
+Type "paneboard demo" Sleep 400ms Enter
+Sleep 2500ms
+
+# Every file the session changed; pick one and read only its diff.
+Type "/" Sleep 300ms
+Type "terraform" Enter Sleep 2s
+Type "e" Sleep 2500ms
+Down Sleep 600ms
+Down Sleep 600ms
+Down Sleep 1s
+Enter Sleep 2500ms
+# Flip through the next files without leaving the diff.
+Down Sleep 1800ms
+Down Sleep 1800ms
+Escape Sleep 1200ms
+Escape Sleep 800ms
+Escape Sleep 600ms
+
+# A file another agent is editing too is marked in the list.
+Type "/" Sleep 300ms
+Type "flaky" Enter Sleep 1500ms
+Type "e" Sleep 3s
+Escape Sleep 600ms
+Escape Sleep 600ms
+Type "q" Sleep 500ms
