@@ -62,17 +62,21 @@ func topLevelSession(open []string, root string) string {
 
 func (ompAdapter) NewTailer(path string) Tailer { return newPiTailer(path) }
 
-// Input reads omp's editor row "╰─ …"; its next-message suggestion is drawn in a truecolor grey
-// while typed text uses the default foreground.
-func (ompAdapter) Input(screen string) (string, bool) {
+// Input reads omp's editor row "╰─ …" with no cursor to go by: its text counts as typed.
+func (a ompAdapter) Input(screen string) (string, bool) { return a.InputAt(screen, -1, -1) }
+
+// InputAt reads omp's editor row "╰─ …". Its next-message suggestion fills an empty editor, so
+// the cursor stays where typing starts; typed text puts it after the text. Color can't tell
+// them apart: omp 19 draws both in truecolor, from the theme.
+func (ompAdapter) InputAt(screen string, x, y int) (string, bool) {
 	lines := strings.Split(screen, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
-		_, rest, ok := strings.Cut(lines[i], "╰─ ")
+		lead, rest, ok := strings.Cut(lines[i], "╰─ ")
 		if !ok {
 			continue
 		}
 		text := ompInputText(rest)
-		return text, text != "" && strings.HasPrefix(rest, "\x1b[38;2;")
+		return text, text != "" && i == y && x <= ansi.StringWidth(lead)+3
 	}
 	return "", false
 }

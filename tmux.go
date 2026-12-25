@@ -84,7 +84,29 @@ func inputLine(a Adapter, id string) (text string, suggestion bool) {
 	if err != nil {
 		return "", false
 	}
+	if cr, ok := a.(cursorReader); ok {
+		if x, y, ok := cursorAt(id); ok {
+			return cr.InputAt(out, x, y)
+		}
+	}
 	return ir.Input(out)
+}
+
+// cursorReader is an inputReader that tells typed text from a suggestion by the cursor.
+type cursorReader interface {
+	InputAt(screen string, x, y int) (text string, suggestion bool)
+}
+
+// cursorAt is the pane's cursor: column and visible row, from 0.
+func cursorAt(id string) (x, y int, ok bool) {
+	out, err := tmux("display-message", "-p", "-t", id, "#{cursor_x} #{cursor_y}")
+	if err != nil {
+		return 0, 0, false
+	}
+	if _, err := fmt.Sscan(out, &x, &y); err != nil {
+		return 0, 0, false
+	}
+	return x, y, true
 }
 
 // sendPrompt submits text to an agent pane: replaces a typed draft, pastes with bracketed

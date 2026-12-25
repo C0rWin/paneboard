@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A draft typed in an omp pane is picked up again when you reply from the dashboard, and replaced on send. omp 19 draws typed text in the same kind of color as its next-message suggestion, so paneboard took the draft for a suggestion and pasted the reply after it; it now tells them apart by where the cursor is.
+
 ## 0.9.0
 
 - `c` opens the agent's plan and its last reply with a line cursor: comment on a step or on lines of the reply, `v` for a range, the same way as on a file. `r` sends the comments quoted, together with the ones on files, so there is nothing to copy and point at by hand. The state now keeps up to 16,000 characters of the last reply, up from 2,000.
