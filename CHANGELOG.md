@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.1
 
 - A draft typed in an omp pane is picked up again when you reply from the dashboard, and replaced on send. omp 19 draws typed text in the same kind of color as its next-message suggestion, so paneboard took the draft for a suggestion and pasted the reply after it; it now tells them apart by where the cursor is.
 
