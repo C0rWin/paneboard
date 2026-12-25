@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
 
 - `c` opens the agent's plan and its last reply with a line cursor: comment on a step or on lines of the reply, `v` for a range, the same way as on a file. `r` sends the comments quoted, together with the ones on files, so there is nothing to copy and point at by hand. The state now keeps up to 16,000 characters of the last reply, up from 2,000.
 
