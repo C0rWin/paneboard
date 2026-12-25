@@ -271,11 +271,17 @@ func (m *model) footer() string {
 	if m.note != "" {
 		return " " + titleStyle.Render(m.note)
 	}
-	if m.files.id != "" {
-		send := "reply"
-		if p := m.pane(m.files.id); p != nil && len(m.drafts(reviewKey(p))) > 0 {
-			send = "send " + countWord(len(m.drafts(reviewKey(p))), "comment")
+	if m.diff.msg {
+		switch {
+		case m.marking:
+			return keys("↑↓", "extend", "c", "comment on these lines", "v esc", "cancel")
+		case m.commentable():
+			return keys("↑↓", "line", "v", "range", "c", "comment", "r", m.sendLabel(m.diff.id), "esc", "back")
 		}
+		return keys("esc", "back")
+	}
+	if m.files.id != "" {
+		send := m.sendLabel(m.files.id)
 		switch {
 		case m.marking:
 			return keys("↑↓", "extend", "c", "comment on these lines", "v esc", "cancel")
@@ -628,7 +634,7 @@ func (m *model) detailLines(w, h int) []string {
 		add(dimStyle.Render(ansi.Truncate(reviewLine(l, now), w, "…")))
 	}
 	if n := len(m.drafts(reviewKey(p))); n > 0 {
-		add(lipgloss.NewStyle().Foreground(cAccent).Render(ansi.Truncate("● "+countWord(n, "comment")+" on its files not sent yet: r sends them", w, "…")))
+		add(lipgloss.NewStyle().Foreground(cAccent).Render(ansi.Truncate("● "+countWord(n, "comment")+" not sent yet: r sends them", w, "…")))
 	}
 	if l := m.sentLine(reviewKey(p), now); l != "" {
 		add(ansi.Truncate(l, w, "…"))
@@ -788,6 +794,10 @@ func (m *model) diffBox(p *Pane, w, h int) []string {
 	if p.Git != nil && p.Git.SessionBase != "" {
 		title = "diff " + p.Target + " since the session started (" + base + ")"
 	}
+	if m.diff.msg {
+		m.layoutMessage(w - 6) // the box borders and the cursor's gutter
+		title = "message " + p.Target
+	}
 	if m.diff.path != "" {
 		title = "diff " + p.Target + " · " + m.diff.path
 		if fv := m.files; fv.id == p.ID && fv.cur < len(fv.list) {
@@ -846,7 +856,11 @@ func noteLines(n noteRow, w int) []string {
 // comment under its last line; end is the row after the last one shown.
 func (m *model) cursorRows(p *Pane, lines []string, room, w int) (rows []string, end int) {
 	notes := map[int][]string{}
-	for i, ns := range m.fileNotes(p) {
+	byRow := m.fileNotes
+	if m.diff.msg {
+		byRow = m.msgNotes
+	}
+	for i, ns := range byRow(p) {
 		for _, n := range ns {
 			notes[i] = append(notes[i], noteLines(n, w)...)
 		}
@@ -884,6 +898,16 @@ func (m *model) cursorRows(p *Pane, lines []string, room, w int) (rows []string,
 		end = i + 1
 	}
 	return rows, end
+}
+
+// sendLabel is what r does in the session's files or message: send its comments, or reply.
+func (m *model) sendLabel(id string) string {
+	if p := m.pane(id); p != nil {
+		if n := len(m.drafts(reviewKey(p))); n > 0 {
+			return "send " + countWord(n, "comment")
+		}
+	}
+	return "reply"
 }
 
 // noteEditor is the box a comment is written in, under the diff, as tall as its text.
@@ -1327,7 +1351,8 @@ var helpRows = [][2]string{
 	{"d", "diff of the session's changes in the preview (d or esc closes)"},
 	{"s", "the screen preview over the whole detail pane (s or esc goes back)"},
 	{"e", "the session's files: ↑↓ choose, enter opens one (↑↓ pick a line, ←→ next file), R opens it in tuicr"},
-	{"c v", "in a file from e: c comments on the line, v marks a range first; r sends the comments"},
+	{"c", "the agent's plan and last reply, to comment on line by line like a file"},
+	{"c v", "in a file from e or the message: c comments on the line, v marks a range first; r sends them"},
 	{"✓ ○", "a sent comment whose lines the agent changed, or not yet"},
 	{"R", "review the session's changes in tuicr; comments go to the composer"},
 	{"n", "jump to the next session waiting on you"},

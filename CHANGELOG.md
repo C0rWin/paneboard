@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `c` opens the agent's plan and its last reply with a line cursor: comment on a step or on lines of the reply, `v` for a range, the same way as on a file. `r` sends the comments quoted, together with the ones on files, so there is nothing to copy and point at by hand. The state now keeps up to 16,000 characters of the last reply, up from 2,000.
+
 ## 0.8.0
 
 - Sent comments show what the agent did with them: ✓ once the lines they are about have changed, ○ while they have not, under the lines, in the file list and in the detail pane ("comments sent 5m ago: ✓ 2 changed ○ 1 not changed yet"). The lines are found by their content, so code moving up or down is not a change. A new round of comments drops the earlier ones the agent already dealt with.

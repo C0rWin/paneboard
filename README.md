@@ -55,6 +55,12 @@ Once sent, a comment shows what the agent did with it: ✓ when the lines it is 
 
 ![Comments on a line and a range, sent to the session; the agent changes one line and it turns ✓](docs/comments.gif)
 
+### Comments on the agent's plan and reply
+
+`c` in the details opens the agent's plan and its last reply with the same line cursor. Comment on a step you don't want, or on the sentence you disagree with, instead of copying it into a reply; `v` marks several lines first. `r` sends them, each quoting what it is about, together with any comments on files.
+
+![Comments on a plan step and on two lines of the reply, sent quoted](docs/message.gif)
+
 ### One reply to several sessions
 
 `space` marks sessions, `r` writes one message to all of them. A session with a dialog open or a half-typed draft is skipped and stays marked, so nothing gets answered by accident.
@@ -184,7 +190,7 @@ The feature then says why it is off (`R` shows "review is off: tuicr is disabled
 | `z` | snooze a session (`30m`, `2h`, minutes); `z` again wakes it |
 | `d` | the session's diff since it started; `d` or `esc` closes it |
 | `e` | the session's changed files; `↑↓` pick one, `enter` opens its diff, where `↑↓` move the line cursor and `←→` step through the files; `R` opens the file in tuicr; `esc` steps back |
-| `c` | in a file opened from `e`, comment on the cursor's line, or on the range marked with `v`; `alt+enter` adds a line, an empty comment deletes it. `r` sends every comment with the reply; sent ones show ✓ once the agent changed their lines, ○ until then |
+| `c` | the agent's plan and last reply, to comment on line by line. There and in a file opened from `e`, `c` comments on the cursor's line, or on the range marked with `v`; `alt+enter` adds a line, an empty comment deletes it. `r` sends every comment with the reply; sent ones on files show ✓ once the agent changed their lines, ○ until then |
 | `s` | the pane preview over the whole detail pane, to follow what the agent prints; `s` or `esc` goes back |
 | `R` | review the session's changes in [tuicr](https://tuicr.dev/) (needs `git` and `tuicr`); your comments open in the reply composer for the agent, a long review goes to a file the agent reads. A session that edited several repositories or worktrees asks which one first; later rounds offer only what is new |
 | `/` | filter by task, request, reply, path or status |

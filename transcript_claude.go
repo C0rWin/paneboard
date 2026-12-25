@@ -669,6 +669,6 @@ func (t *claudeTailer) snapshot() *Session {
 	s.Phases = append([]Phase(nil), s.Phases...)
 	s.Files = append([]string(nil), s.Files...)
 	s.Goal = clip(s.Goal, 600)
-	s.LastText = clip(s.LastText, 2000)
+	s.LastText = clip(s.LastText, replyChars)
 	return &s
 }

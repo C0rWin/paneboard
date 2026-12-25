@@ -470,7 +470,15 @@ func (d *demoBackend) screen(id string, _ int, escapes bool) []string {
 		return []string{c("2", "12:04:11") + " edge-cache: hit ratio 0.93, p99 4ms", c("2", "12:04:12") + " edge-cache: compacted 1.2k entries"}
 	}
 	s := p.Sess
-	out := []string{c("1;36", "› ") + s.Goal, ""}
+	var out []string
+	for i, l := range strings.Split(s.Goal, "\n") {
+		lead := "  "
+		if i == 0 {
+			lead = c("1;36", "› ")
+		}
+		out = append(out, lead+l)
+	}
+	out = append(out, "")
 	for _, ph := range s.Phases {
 		for _, t := range ph.Tasks {
 			mark := map[string]string{"completed": c("32", "✓"), "in_progress": c("33", "▶"), "pending": c("2", "○")}[t.Status]

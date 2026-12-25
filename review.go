@@ -310,10 +310,11 @@ func buildReview(r reviewRange, cs []tuicrComment, lines fileLines) string {
 
 // reviewItem is one comment on a file: where, what it says, and the code it is about.
 type reviewItem struct {
-	loc  string // path, path:line or path:start-end
-	old  bool   // about the code before the change
-	text string
-	snip []string
+	loc   string // path, path:line or path:start-end
+	old   bool   // about the code before the change
+	text  string
+	snip  []string
+	quote bool // snip is the agent's own words, quoted before the comment
 }
 
 // layoutReview is the text the agent gets: intro, the numbered file comments with their code,
@@ -327,6 +328,14 @@ func layoutReview(intro string, items []reviewItem, overall []string) string {
 	for i, it := range items {
 		head := fmt.Sprintf("%d. ", i+1)
 		indent := strings.Repeat(" ", len(head))
+		if it.quote {
+			b.WriteString(head + it.loc + ":\n")
+			for _, l := range it.snip {
+				b.WriteString(strings.TrimRight(indent+"> "+l, " \t") + "\n")
+			}
+			b.WriteString(indent + indentRest(it.text, indent) + "\n")
+			continue
+		}
 		b.WriteString(head + "`" + it.loc + "`")
 		if it.old {
 			b.WriteString(" (before your change)")

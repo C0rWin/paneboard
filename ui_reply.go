@@ -228,6 +228,9 @@ func (m *model) finishReply(err error, ok string, a action) {
 	}
 	a.Time, a.Pane, a.Target, a.Agent = time.Now(), m.reply.id, m.reply.target, m.reply.adapter.Name()
 	m.note = "✓ " + ok
+	if m.diff.msg {
+		m.diff = diffMsg{} // answered; the next message is another one
+	}
 	if err := m.be.record(a); err != nil {
 		m.note += " (action log: " + err.Error() + ")"
 	}

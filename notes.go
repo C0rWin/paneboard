@@ -33,6 +33,7 @@ type fileNote struct {
 	Snap   []string  `json:"snap,omitempty"` // the file's lines around it when written
 	SnapAt int       `json:"snap_at,omitempty"`
 	Sent   time.Time `json:"sent,omitzero"`
+	Msg    string    `json:"msg,omitempty"` // on the agent's plan or reply instead of a file; Code quotes it
 }
 
 // id names the comment; comments from 0.7.0 have none and are told apart by place.
@@ -45,6 +46,9 @@ func (n fileNote) draft() bool { return n.Sent.IsZero() }
 func (n fileNote) last() int { return max(n.End, n.Line) }
 
 func (n fileNote) loc() string {
+	if n.Msg != "" {
+		return "your " + n.Msg
+	}
 	s := n.File + ":" + strconv.Itoa(n.Line)
 	if n.End > n.Line {
 		s += "-" + strconv.Itoa(n.End)
@@ -53,6 +57,9 @@ func (n fileNote) loc() string {
 }
 
 func (n fileNote) sameLines(o fileNote) bool {
+	if n.Msg != "" || o.Msg != "" {
+		return n.Msg == o.Msg && n.Code == o.Code // the message may have moved on; the quote has not
+	}
 	return n.File == o.File && n.Line == o.Line && n.last() == o.last() && n.Old == o.Old
 }
 
@@ -258,6 +265,8 @@ func (m *model) markSent(key string) error {
 	var keep []fileNote
 	for _, n := range m.notes[key] {
 		switch {
+		case n.draft() && n.Msg != "":
+			continue // nothing in a file to follow
 		case n.draft():
 			n.Sent = now
 		case m.noteState[n.id()].Changed:
@@ -306,11 +315,12 @@ func notePath(f fileEntry, dir string) string {
 }
 
 // lineRef is the file line a row of a shown diff stands for; Line 0 for the rows around them
-// (headers, hunk marks, messages).
+// (headers, hunk marks, messages). In the agent's message Part says plan or reply.
 type lineRef struct {
 	Line int
 	Old  bool
 	Code string
+	Part string
 }
 
 var hunkHead = regexp.MustCompile(`^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@`)
@@ -367,15 +377,23 @@ func lineRefs(lines []string, state string) []lineRef {
 	return refs
 }
 
-// notesText lays the comments out for the agent, by file and line.
+// notesText lays the comments out for the agent: on its message first, then by file and line.
 func notesText(list []fileNote) string {
+	part := map[string]int{msgPlan: 0, msgReply: 1, "": 2}
 	list = slices.Clone(list)
 	slices.SortStableFunc(list, func(a, b fileNote) int {
-		return cmp.Or(strings.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line))
+		return cmp.Or(cmp.Compare(part[a.Msg], part[b.Msg]), strings.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line))
 	})
 	items := make([]reviewItem, len(list))
+	onFiles, onMsg := 0, 0
 	for i, n := range list {
 		items[i] = reviewItem{loc: n.loc(), old: n.Old, text: n.Text}
+		if n.Msg != "" {
+			items[i].loc, items[i].quote = "On "+n.loc(), true
+			onMsg++
+		} else {
+			onFiles++
+		}
 		if strings.TrimSpace(n.Code) != "" {
 			items[i].snip = strings.Split(n.Code, "\n")
 		}
@@ -383,7 +401,14 @@ func notesText(list []fileNote) string {
 			items[i].snip = append(items[i].snip[:reviewSnippetLines:reviewSnippetLines], "…")
 		}
 	}
-	return layoutReview("Comments on the files you changed. Address each one, then tell me what you changed.", items, nil)
+	intro := "Comments on the files you changed. Address each one, then tell me what you changed."
+	switch {
+	case onFiles == 0:
+		intro = "Comments on your last message. Address each one."
+	case onMsg > 0:
+		intro = "Comments on your last message and the files you changed. Address each one, then tell me what you changed."
+	}
+	return layoutReview(intro, items, nil)
 }
 
 // notesPrefill is what the composer gets for the session's comments: the comments themselves,
@@ -432,8 +457,11 @@ func (m *model) setNotes(key string, list []fileNote) error {
 	return m.be.saveNotes(key, list)
 }
 
-// commentable says whether the open diff has a line cursor, which is when c can comment.
-func (m *model) commentable() bool { return m.files.id != "" && len(m.diff.refs) > 0 }
+// commentable says whether the open diff or message has a line cursor, which is when c can
+// comment.
+func (m *model) commentable() bool {
+	return (m.files.id != "" || m.diff.msg) && len(m.diff.refs) > 0
+}
 
 // moveCursor moves the diff's line cursor by d rows to the nearest row that is a line; past the
 // first or last one it scrolls the rows around them into view instead.
@@ -499,18 +527,27 @@ func noteAt(refs []lineRef, lo, hi int) (fileNote, bool) {
 // startComment opens the comment editor for the selected lines, holding their comment if they
 // have one.
 func (m *model) startComment() tea.Cmd {
-	p := m.pane(m.files.id)
-	if p == nil || m.diffCur >= len(m.diff.refs) || m.files.cur >= len(m.files.list) {
+	p := m.pane(m.diff.id)
+	if p == nil || m.diffCur >= len(m.diff.refs) {
 		return nil
 	}
 	lo, hi := m.selection()
-	n, ok := noteAt(m.diff.refs, lo, hi)
-	if !ok {
-		m.note = "move to a line of the file to comment on it"
-		return nil
+	var n fileNote
+	if m.diff.msg {
+		var why string
+		if n, why = msgNoteAt(m.diff.refs, lo, hi); why != "" {
+			m.note = why
+			return nil
+		}
+	} else {
+		var ok bool
+		if n, ok = noteAt(m.diff.refs, lo, hi); !ok || m.files.cur >= len(m.files.list) {
+			m.note = "move to a line of the file to comment on it"
+			return nil
+		}
+		f := m.files.list[m.files.cur]
+		n.File, n.Abs = notePath(f, p.Path), filepath.Join(f.Repo, f.Path)
 	}
-	f := m.files.list[m.files.cur]
-	n.File, n.Abs = notePath(f, p.Path), filepath.Join(f.Repo, f.Path)
 	m.noteFor = n
 	m.cta.Reset()
 	for _, d := range m.drafts(reviewKey(p)) {
@@ -542,7 +579,7 @@ func (m *model) updateComment(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // saveComment keeps the comment written for m.noteFor; an empty one deletes it.
 func (m *model) saveComment(text string) {
-	p := m.pane(m.files.id)
+	p := m.pane(m.diff.id)
 	if p == nil {
 		m.note = "the session is gone"
 		return

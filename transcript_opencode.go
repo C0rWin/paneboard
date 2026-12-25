@@ -323,6 +323,6 @@ func (t *opencodeTailer) snapshot() *Session {
 		}
 	}
 	s.Goal = clip(s.Goal, 600)
-	s.LastText = clip(s.LastText, 2000)
+	s.LastText = clip(s.LastText, replyChars)
 	return &s
 }

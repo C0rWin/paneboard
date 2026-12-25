@@ -372,9 +372,13 @@ func (t *piTailer) snapshot() *Session {
 		s.PendingAt = calls[0].at
 	}
 	s.Goal = clip(s.Goal, 600)
-	s.LastText = clip(s.LastText, 2000)
+	s.LastText = clip(s.LastText, replyChars)
 	return &s
 }
+
+// replyChars is how much of the agent's last reply the state keeps: enough to comment on it
+// with c, while the details show a few lines.
+const replyChars = 16000
 
 func clip(s string, n int) string {
 	if len(s) <= n {

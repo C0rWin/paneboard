@@ -76,7 +76,8 @@ type model struct {
 	diffMark     int     // where a range started, while marking
 	marking      bool    // v: c comments on the rows from diffMark to diffCur
 	files        filesView
-	notes        noteStore // comments written in e, per session
+	msg          msgView   // what c opened while diff.msg
+	notes        noteStore // comments written in e or on the agent's message, per session
 	noteFor      fileNote  // the lines the comment editor is for
 	cta          textarea.Model
 	noteState    map[string]noteState // by comment id: what became of a sent comment's lines
@@ -347,7 +348,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.files.load(msg.list)
 		return m, nil
 	case diffMsg:
-		if msg.id != m.diff.id || msg.path != m.diff.path {
+		if msg.id != m.diff.id || msg.path != m.diff.path || m.diff.msg {
 			return m, nil
 		}
 		if msg.err != nil {
@@ -422,9 +423,17 @@ func (m *model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 	}
+	if m.diff.msg {
+		if ok, cmd := m.updateMessage(msg.String()); ok {
+			return m, cmd
+		}
+	}
 	switch msg.String() {
 	case "q":
 		return m, tea.Quit
+	case "c":
+		m.openMessage()
+		return m, nil
 	case "esc":
 		if m.diff.id != "" {
 			m.diff = diffMsg{}

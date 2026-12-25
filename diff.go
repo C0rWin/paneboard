@@ -14,6 +14,7 @@ type diffMsg struct {
 	lines []string
 	refs  []lineRef // a file's line per row, nil when no row is one
 	err   error
+	msg   bool // the agent's plan and reply from c, laid out by layoutMessage
 }
 
 // diffBase is what the diff compares against: the commit before the session, else HEAD.
