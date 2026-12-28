@@ -491,7 +491,7 @@ func notify(paneID, title, body string) {
 			if tm, err := exec.LookPath("tmux"); err == nil {
 				cmd.Args = append(cmd.Args, "-execute", tm+" switch-client -t "+paneID)
 			}
-			_ = cmd.Start()
+			spawn(cmd)
 			return
 		}
 		if !toolOn("osascript") {
@@ -502,11 +502,19 @@ func notify(paneID, title, body string) {
 		for _, l := range script {
 			args = append(args, "-e", l)
 		}
-		_ = exec.Command("osascript", append(args, title, body)...).Start()
+		spawn(exec.Command("osascript", append(args, title, body)...))
 	case "linux":
 		if toolOn("notify-send") {
-			_ = exec.Command("notify-send", "-a", "paneboard", title, body).Start()
+			spawn(exec.Command("notify-send", "-a", "paneboard", title, body))
 		}
+	}
+}
+
+// spawn starts cmd without blocking and reaps it when it exits; the daemon runs for days,
+// and every unreaped notifier stayed behind as a zombie.
+func spawn(cmd *exec.Cmd) {
+	if cmd.Start() == nil {
+		go func() { _ = cmd.Wait() }()
 	}
 }
 
